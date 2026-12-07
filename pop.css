@@ -330,3 +330,10 @@ html:has(.layer.open){overflow:hidden}
 .g-btn{width:100%;justify-content:center;gap:10px;color:var(--md-on-surface);background:var(--md-surface)}
 .or-line{display:flex;align-items:center;gap:10px;color:var(--md-on-surface-variant);font-size:12px;margin:4px 0}
 .or-line::before,.or-line::after{content:"";flex:1;height:1px;background:var(--md-outline-variant)}
+
+/* お守りボタン・メニューの並べかえ */
+button.charm{border:0;font-family:inherit;cursor:pointer}
+.task-move{display:flex;flex-direction:column}
+.task-move .icon-btn{width:32px;height:28px}
+.task-move .icon-btn .ms{font-size:18px}
+.task-move .icon-btn[disabled]{opacity:.25;pointer-events:none}

@@ -252,24 +252,29 @@ const quickDone = day => S.ses.some(s => s.day === day && s.quick);
 const dayDone = day => goalMetOn(day) || quickDone(day);
 /** その日の週（月曜はじまり）の月曜日 */
 function weekOf(day) { const w = (parseD(day).getDay() + 6) % 7; return addDays(day, -w); }
+/* お守り：7日続けるごとに1個もらえて、最大3個までためられる。
+   休んだ日は、続いている途中なら1日につき1個を使って記録を守る（最初から1個持っている） */
+const CHARM_MAX = 3, CHARM_EVERY = 7;
 function streakInfo() {
   const t = today();
   const todayDone = dayDone(t);
-  let cur = 0, d = todayDone ? t : addDays(t, -1);
-  const usedWeek = new Set(), frozen = [];
-  for (let guard = 0; guard < 4000; guard++) {
-    if (dayDone(d)) { cur++; d = addDays(d, -1); continue; }
-    // お守り：週に1回、前の日にやっていれば1日の休みを埋める
-    const wk = weekOf(d), prev = addDays(d, -1);
-    if (!usedWeek.has(wk) && dayDone(prev)) { usedWeek.add(wk); frozen.push(d); d = prev; continue; }
-    break;
-  }
-  const charmLeft = !usedWeek.has(weekOf(t)) && !frozen.some(x => weekOf(x) === weekOf(t));
-  // 最長
   const days = [...new Set(S.ses.filter(s => s.allDone || s.quick).map(s => s.day))].sort();
-  let best = 0, run = 0, prev = null;
-  for (const x of days) { run = prev && diffDays(prev, x) === 1 ? run + 1 : 1; best = Math.max(best, run); prev = x; }
-  return { cur, best: Math.max(best, cur), todayDone, frozen, charmLeft };
+  let charms = 1, run = 0, best = 0, earned = 0;
+  const frozen = [];
+  {
+    for (let d = days[0] && days[0] < t ? days[0] : t, guard = 0; d <= t && guard < 4000; d = addDays(d, 1), guard++) {
+      if (dayDone(d)) {
+        run++; earned++; best = Math.max(best, run);
+        if (earned % CHARM_EVERY === 0 && charms < CHARM_MAX) charms++;
+      } else if (d === t) {
+        // 今日はまだ途中なので、休み扱いにしない
+      } else if (run > 0 && charms > 0) {
+        charms--; frozen.push(d);
+      } else { run = 0; earned = 0; }
+    }
+  }
+  const nextIn = charms >= CHARM_MAX ? 0 : CHARM_EVERY - (earned % CHARM_EVERY);
+  return { cur: run, best, todayDone, frozen, charms, charmMax: CHARM_MAX, nextIn, charmLeft: charms > 0 };
 }
 function totals() {
   let n = 0, ok = 0, ms = 0;

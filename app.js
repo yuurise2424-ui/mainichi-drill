@@ -2,7 +2,7 @@
    毎日ドリル — 画面と出題
    ========================================================= */
 'use strict';
-const VERSION = '1.3.2';
+const VERSION = '1.4.0';
 
 /* ---------------- 見た目 ---------------- */
 const mqDark = matchMedia('(prefers-color-scheme: dark)');
@@ -199,7 +199,7 @@ function renderHome() {
       <span class="ms fire ${si.cur ? 'lit' : ''}">local_fire_department</span>
       <div><p class="streak-num"><span id="streakNum">0</span><small>日連続</small></p>
       <p class="streak-sub">${si.todayDone ? '今日も達成！この調子' : si.cur ? 'メニューを全部終えるか、3分モードで記録が伸びます' : 'メニューを全部終えた日か、3分モードの日が記録になります'}</p></div>
-      <span class="charm ${si.charmLeft ? '' : 'used'}" title="週に1回、1日休んでも連続記録が切れません"><span class="ms">shield</span>お守り${si.charmLeft ? '1' : '0'}</span>
+      <button class="charm ripple ${si.charms ? '' : 'used'}" id="btnCharm" aria-label="お守りの説明"><span class="ms">shield</span>お守り${si.charms}</button>
     </div>
     <div class="week">${weekDots(si)}</div>
   </article>
@@ -227,6 +227,12 @@ function renderHome() {
   $('#btnNextTask')?.addEventListener('click', () => { buzz(8); const x = left[0] || infos[0]; startTask(x.t); });
   $('#btnResume')?.addEventListener('click', resumeSession);
   $('#btnQuick')?.addEventListener('click', () => { buzz(8); startQuick(); });
+  $('#btnCharm')?.addEventListener('click', () => {
+    buzz(6);
+    dialog({ icon: 'shield', title: `お守り ${si.charms}/${si.charmMax}`,
+      body: `休んだ日があっても、お守りが1日につき1個身代わりになって、連続記録が切れません（自動で使われます）。<br><br>7日やるごとに1個もらえて、最大${si.charmMax}個までためられます。<br><b>${si.charms >= si.charmMax ? 'いまは満タンです' : `あと${si.nextIn}日で1個増えます`}</b>`,
+      actions: [{ l: 'OK', primary: true }] });
+  });
   $('#btnDiary')?.addEventListener('click', sendDiary);
   $('#btnTipClose')?.addEventListener('click', () => { S.hideLoginTip = true; save(); renderHome(); });
   $$('#homeContent .task').forEach(b => b.onclick = () => { buzz(6); startTask(taskById(b.dataset.task)); });
@@ -1368,13 +1374,13 @@ function renderSettings() {
       <div class="txt"><b>${esc(modName(t.mod, t.mode))}</b>
         <div class="mini-step"><button class="icon-btn tonal ripple" data-act="minus" aria-label="減らす"><span class="ms">remove</span></button><b>${t.n}</b><button class="icon-btn tonal ripple" data-act="plus" aria-label="増やす"><span class="ms">add</span></button><small>${m.unit}</small>
         ${segF.map(f => `<select data-act="filt" data-f="${f.id}" aria-label="${esc(f.label)}">${f.opts.map(o => `<option value="${o.v}" ${(t.filt?.[f.id] ?? f.def) == o.v ? 'selected' : ''}>${esc(o.l)}</option>`).join('')}</select>`).join('')}</div></div>
-      <div class="task-side">${sw('tsw' + i, t.on)}<button class="icon-btn ripple" data-act="del" aria-label="削除"><span class="ms">delete</span></button></div>
+      <div class="task-side">${sw('tsw' + i, t.on)}<div class="task-move"><button class="icon-btn ripple" data-act="up" aria-label="上へ" ${i === 0 ? 'disabled' : ''}><span class="ms">arrow_upward</span></button><button class="icon-btn ripple" data-act="down" aria-label="下へ" ${i === S.set.tasks.length - 1 ? 'disabled' : ''}><span class="ms">arrow_downward</span></button></div><button class="icon-btn ripple" data-act="del" aria-label="削除"><span class="ms">delete</span></button></div>
     </div>`;
   }).join('');
   $('#settingsContent').innerHTML = `
     <h2 class="section-title">アカウント・同期</h2><div class="set-group">${acct}</div>
     <h2 class="section-title">今日のメニュー</h2>
-    <p class="hint" style="margin:-4px 4px 8px">毎日やる科目と問題数。全部終えた日が「連続日数」になります。</p>
+    <p class="hint" style="margin:-4px 4px 8px">毎日やる科目と問題数。全部終えた日が「連続日数」になります。矢印で並べかえると、ホームの順番も変わります。</p>
     <div class="set-group" id="taskList">${tasks}
       <button class="set-item ripple" id="btnAddTask"><span class="ms">add_circle</span><div class="txt"><b>メニューを追加</b><span>科目と形式を選ぶ</span></div></button></div>
     <h2 class="section-title">見た目</h2>
@@ -1438,6 +1444,14 @@ function renderSettings() {
       if (act === 'minus') { t.n = Math.max(1, t.n - (t.n > 20 ? 5 : 1)); }
       else if (act === 'plus') { t.n = Math.min(200, t.n + (t.n >= 20 ? 5 : 1)); }
       else if (act === 'del') { S.set.tasks.splice(+row.dataset.i, 1); }
+      else if (act === 'up' || act === 'down') {
+        const i = +row.dataset.i, j = act === 'up' ? i - 1 : i + 1;
+        if (j < 0 || j >= S.set.tasks.length) return;
+        [S.set.tasks[i], S.set.tasks[j]] = [S.set.tasks[j], S.set.tasks[i]];
+        buzz(4); touchSettings(); renderSettings();
+        $(`.task-edit[data-i="${j}"]`)?.scrollIntoView({ block: 'nearest' });
+        return;
+      }
       else if (e.target.closest('.switch')) { t.on = !t.on; }
       else return;
       buzz(4); touchSettings(); renderSettings();
