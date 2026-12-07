@@ -1,5 +1,5 @@
 /* 毎日ドリル Service Worker：アプリ本体は通信優先（オフライン時は保存済みで起動）、フォントとSupabaseの部品は保存済み優先 */
-const VERSION = 'v1.3.1';
+const VERSION = 'v1.3.2';
 const APP = 'mainichi-app-' + VERSION;
 const EXT = 'mainichi-ext-v1';
 const SHELL = ['./', 'index.html', 'app.css', 'drill.css', 'pop.css', 'config.js', 'themes.js', 'theme-pop.js', 'core.js', 'app.js',

@@ -325,3 +325,8 @@ html:has(.layer.open){overflow:hidden}
 .hero-btns{flex-direction:column;align-items:stretch;gap:6px}
 .hero-btns .btn{white-space:nowrap;justify-content:center;flex-direction:row}
 .hero-btns .btn.quick{min-height:36px;height:36px;font-size:13px}
+
+/* Googleでログイン */
+.g-btn{width:100%;justify-content:center;gap:10px;color:var(--md-on-surface);background:var(--md-surface)}
+.or-line{display:flex;align-items:center;gap:10px;color:var(--md-on-surface-variant);font-size:12px;margin:4px 0}
+.or-line::before,.or-line::after{content:"";flex:1;height:1px;background:var(--md-outline-variant)}

@@ -2,7 +2,7 @@
    毎日ドリル — 画面と出題
    ========================================================= */
 'use strict';
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 
 /* ---------------- 見た目 ---------------- */
 const mqDark = matchMedia('(prefers-color-scheme: dark)');
@@ -1351,6 +1351,8 @@ function renderSettings() {
        <button class="set-item ripple" id="btnSyncNow"><span class="ms">sync</span><div class="txt"><b>今すぐ同期</b><span>スマホとPCの記録をそろえる</span></div></button>
        <button class="set-item ripple" id="btnLogout"><span class="ms">logout</span><div class="txt"><b>ログアウト</b><span>この端末の記録は残ります</span></div></button>`
     : `<div class="set-item col">
+        <button class="btn outlined ripple g-btn" id="btnGoogle"><svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.7 13.3l7.9 6.1C12.5 13.6 17.8 9.5 24 9.5z"/><path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.3-4.6 6.9l7.4 5.7c4.3-4 6.9-9.9 6.9-17.1z"/><path fill="#FBBC05" d="M10.6 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C1 16.6 0 20.2 0 24s1 7.4 2.7 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.4-5.7c-2.1 1.4-4.8 2.3-8.5 2.3-6.2 0-11.5-4.1-13.4-9.8l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg>Googleでログイン</button>
+        <div class="or-line"><span>またはメールで</span></div>
         <div class="seg-mini" id="authSeg"><button class="${authMode === 'in' ? 'on' : ''}" data-a="in">ログイン</button><button class="${authMode === 'up' ? 'on' : ''}" data-a="up">新しく登録</button></div>
         <label class="tf"><span>メールアドレス</span><input type="email" id="auEmail" autocomplete="email" value="${esc(S.sync.email || '')}"></label>
         <label class="tf"><span>パスワード${authMode === 'up' ? '（6文字以上）' : ''}</span><input type="password" id="auPass" autocomplete="${authMode === 'up' ? 'new-password' : 'current-password'}"></label>
@@ -1397,6 +1399,11 @@ function renderSettings() {
     $('#btnSyncNow').onclick = () => { buzz(6); Sync.run(true); };
     $('#btnLogout').onclick = () => dialog({ icon: 'logout', title: 'ログアウトしますか？', body: 'この端末の記録は残ります。もう一度ログインすれば同期が再開します。', actions: [{ l: 'やめる' }, { l: 'ログアウト', primary: true, fn: () => Sync.signOut() }] });
   } else {
+    $('#btnGoogle').onclick = async () => {
+      buzz(6);
+      try { await Sync.signInGoogle(); }
+      catch (e) { snack('エラー：' + (e.message || e)); }
+    };
     $('#btnForgot')?.addEventListener('click', async () => {
       const email = $('#auEmail').value.trim();
       if (!email) { snack('先にメールアドレスを入れてください'); return; }
@@ -1413,7 +1420,7 @@ function renderSettings() {
       try {
         if (authMode === 'up') {
           const r = await Sync.signUp(email, pw);
-          if (r === 'exists') dialog({ icon: 'person', title: 'このメールアドレスは登録済みです', body: `${esc(email)} はすでに登録されています（ほかのアプリで作ったアカウントも同じです）。「ログイン」から、そのときのパスワードで入ってください。忘れた場合は「パスワードを忘れた」から再設定できます。`, actions: [{ l: 'OK', primary: true, fn: () => { authMode = 'in'; renderSettings(); } }] });
+          if (r === 'exists') dialog({ icon: 'person', title: 'このメールアドレスは登録済みです', body: `${esc(email)} はすでに登録されています（ほかのアプリで作ったアカウントも同じです）。ほかのアプリでGoogleを使って入っていた場合は、上の「Googleでログイン」を押してください。パスワードで登録していた場合は「ログイン」から入れます。`, actions: [{ l: 'OK', primary: true, fn: () => { authMode = 'in'; renderSettings(); } }] });
           else if (r === 'confirm') dialog({ icon: 'mark_email_unread', title: '確認メールを送りました', body: `${esc(email)} に届いたメールのリンクを押してから、「ログイン」してください。`, actions: [{ l: 'OK', primary: true, fn: () => { authMode = 'in'; renderSettings(); } }] });
           else snack('登録してログインしました');
         } else { await Sync.signIn(email, pw); snack('ログインしました。記録を同期します'); }

@@ -317,7 +317,7 @@ const Sync = {
         if (ev === 'PASSWORD_RECOVERY') setTimeout(() => document.dispatchEvent(new CustomEvent('md:recovery')), 300);
         const was = this.user?.id;
         this.user = session?.user || null;
-        if (this.user && this.user.id !== was) this.run(true);
+        if (this.user && this.user.id !== was) { S.sync.email = this.user.email; save(); this.run(true); }
         if (!this.user) this.setStatus('off');
       });
       if (this.user) { S.sync.email = this.user.email; this.run(true); }
@@ -342,6 +342,13 @@ const Sync = {
     // 登録済みのアドレスだと、メールは送られず identities が空で返ってくる
     if (data.user && Array.isArray(data.user.identities) && !data.user.identities.length) return 'exists';
     return 'confirm';
+  },
+  // Googleでログイン：Googleの画面へ移動し、終わるとこのアプリに戻ってくる
+  async signInGoogle() {
+    if (!this.client) await this.init();
+    if (!this.client) throw new Error('接続先が設定されていません');
+    const { error } = await this.client.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname } });
+    if (error) throw error;
   },
   // パスワードを忘れたとき：再設定のメールを送る
   async resetPassword(email) {
