@@ -1,0 +1,358 @@
+/* =========================================================
+   毎日ドリル — 土台（状態・間隔反復・科目の登録・同期）
+   - 問題データはアプリ内のファイル（data/*.js）に持つ
+   - 学習記録はブラウザ内に保存し、ログイン中は Supabase と同期する
+   ========================================================= */
+'use strict';
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const pick = a => a[Math.random() * a.length | 0];
+const rnd = (lo, hi) => lo + Math.floor(Math.random() * (hi - lo + 1));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const fmtN = n => Number(n).toLocaleString('ja-JP', { maximumFractionDigits: 4 });
+
+/* ---------------- 日付 ---------------- */
+const pad = n => String(n).padStart(2, '0');
+const dstr = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const today = () => dstr(new Date());
+const parseD = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const addDays = (s, n) => { const d = parseD(s); d.setDate(d.getDate() + n); return dstr(d); };
+const diffDays = (a, b) => Math.round((parseD(b) - parseD(a)) / 86400000);
+const WD = ['日', '月', '火', '水', '木', '金', '土'];
+
+/* ---------------- 科目の登録 ----------------
+   科目は modules/*.js で MD.register({...}) する。
+   新しい科目（例：財務諸表）は、ファイルを1つ足して index.html に読み込むだけで増やせる。
+   kind: 'srs'（決まった問題を間隔反復）／'gen'（問題を自動で作る）            */
+const MD = {
+  mods: [],
+  byId: {},
+  register(m) { this.mods.push(m); this.byId[m.id] = m; },
+  mod(id) { return this.byId[id]; },
+  modeOf(mid, mode) { const m = this.byId[mid]; return m && m.modes.find(x => x.id === mode); },
+};
+
+/* ---------------- 状態 ---------------- */
+const KEY = 'mainichi-drill-v1';
+const DEFAULT_TASKS = [
+  { id: 'k-read', mod: 'kanji', mode: 'read', n: 15, on: true },
+  { id: 'k-write', mod: 'kanji', mode: 'write', n: 10, on: true },
+  { id: 'e-word', mod: 'eigo', mode: 'en2ja', n: 15, on: true },
+  { id: 'a-mix', mod: 'anzan', mode: 'mix', n: 10, on: true },
+  { id: 'y-card', mod: 'yougo', mode: 'flash', n: 10, on: true },
+];
+const DEFAULT = {
+  v: 1,
+  p: {},              // 問題ごとの記録 { key: {b,due,s,c,l,last,u,q?} }
+  ses: [],            // 学習セッションの記録
+  set: { theme: 'blue', dark: 'system', haptics: true, speak: true, tasks: DEFAULT_TASKS, u: 0 },
+  study: { mod: 'kanji', mode: 'read', count: 10, pick: 'auto', filt: {} },
+  sync: { dirtyP: {}, dirtyS: {}, dirtySet: false, last: 0, email: '' },
+  active: null,
+  since: null,
+};
+function merge(base, o) {
+  for (const k in o) {
+    if (o[k] && typeof o[k] === 'object' && !Array.isArray(o[k]) && base[k] && typeof base[k] === 'object' && !Array.isArray(base[k])) merge(base[k], o[k]);
+    else base[k] = o[k];
+  }
+  return base;
+}
+function load() {
+  try { const raw = localStorage.getItem(KEY); if (raw) return merge(structuredClone(DEFAULT), JSON.parse(raw)); } catch (e) { /* 使えない環境 */ }
+  const s = structuredClone(DEFAULT); s.since = today(); return s;
+}
+let S = load();
+if (!S.since) S.since = today();
+let saveFailed = false;
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); saveFailed = false; }
+  catch (e) { if (!saveFailed) { saveFailed = true; window.snack && snack('記録を保存できませんでした（容量不足の可能性）'); } }
+}
+function touchSettings() { S.set.u = Date.now(); S.sync.dirtySet = true; save(); Sync.soon(); }
+
+/* ---------------- 間隔反復 ----------------
+   「できた」で 1→2→4→7→15→30→60→120日 と間隔が伸びる。
+   「あいまい」は間隔を半分、「できない」は翌日に戻る。7日以上あけても正解した問題を「定着」と数える。 */
+const IV = [0, 1, 2, 4, 7, 15, 30, 60, 120];
+const MASTER_BOX = 4;
+const P = k => S.p[k];
+const seenK = k => !!(S.p[k] && S.p[k].s > 0);
+const dueK = (k, t = today()) => { const s = S.p[k]; return !!(s && s.s > 0 && s.due && s.due <= t && !s.gone); };
+function statusK(k) {
+  const s = S.p[k];
+  if (!s || !s.s) return 'new';
+  if (s.b >= MASTER_BOX) return 'master';
+  if (s.l > 0 && s.c / s.s < 0.6) return 'weak';
+  return 'learn';
+}
+function weakScoreK(k) {
+  const s = S.p[k]; if (!s || !s.s) return -1;
+  return (s.l * 2 + (s.s - s.c)) / (s.s + 1) + (s.b < MASTER_BOX ? 0.5 : 0) + (dueK(k) ? 0.3 : 0);
+}
+/** g: 'again' | 'hard' | 'good'。初めて答えた問題なら true を返す */
+function applyGrade(k, g, extra) {
+  const s = S.p[k] || (S.p[k] = { b: 0, due: null, s: 0, c: 0, l: 0 });
+  const t = today();
+  const wasNew = !s.s;
+  s.s++; s.last = Date.now(); s.u = Date.now();
+  if (g === 'again') { s.l++; s.b = 1; s.due = addDays(t, 1); }
+  else if (g === 'hard') { s.c++; s.b = Math.max(1, s.b); s.due = addDays(t, Math.max(1, Math.round(IV[s.b] / 2))); }
+  else { s.c++; s.b = Math.min(IV.length - 1, s.b + 1); s.due = addDays(t, IV[s.b]); }
+  if (extra) Object.assign(s, extra);
+  S.sync.dirtyP[k] = 1;
+  return wasNew;
+}
+
+/* ---------------- 出題リストを作る ---------------- */
+/** 決まった問題の科目：items と mode から [{key,item}] を作る */
+function entriesOf(mod, mode, items) { return items.map(it => ({ key: mod.key(it, mode), item: it })); }
+
+/** 今日のメニュー用：復習期限 → 新しい問題（並び順どおり）→ 足りなければ期限の近い順 */
+function buildDailySRS(mod, mode, n) {
+  const t = today();
+  const all = entriesOf(mod, mode, mod.pool(mode, {}));
+  const due = all.filter(e => dueK(e.key, t)).sort((a, b) => P(a.key).due.localeCompare(P(b.key).due) || P(b.key).l - P(a.key).l);
+  const fresh = all.filter(e => !seenK(e.key));
+  let q = due.slice(0, n);
+  if (q.length < n) q = q.concat(fresh.slice(0, n - q.length));
+  if (q.length < n) {
+    const used = new Set(q.map(e => e.key));
+    const rest = all.filter(e => !used.has(e.key)).sort((a, b) => (P(a.key)?.due || '').localeCompare(P(b.key)?.due || ''));
+    q = q.concat(rest.slice(0, n - q.length));
+  }
+  return shuffle(q);
+}
+function dailyBreakdownSRS(mod, mode, n) {
+  const t = today();
+  const all = mod.pool(mode, {}).map(it => mod.key(it, mode));
+  const due = all.filter(k => dueK(k, t)).length;
+  const r = Math.min(due, n);
+  return { review: r, fresh: n - r, dueTotal: due };
+}
+/** 自由に学習用：pick = auto | random | weak | new */
+function buildCustomSRS(mod, mode, n, pickHow, filt) {
+  const all = entriesOf(mod, mode, mod.pool(mode, filt || {}));
+  const t = today();
+  n = Math.min(n, all.length);
+  let q;
+  switch (pickHow) {
+    case 'random': q = shuffle(all).slice(0, n); break;
+    case 'weak': q = shuffle(all).sort((a, b) => weakScoreK(b.key) - weakScoreK(a.key)).slice(0, n); break;
+    case 'new': {
+      const un = all.filter(e => !seenK(e.key));
+      const rest = all.filter(e => seenK(e.key)).sort((a, b) => P(a.key).b - P(b.key).b);
+      q = un.concat(rest).slice(0, n); break;
+    }
+    default: {
+      const due = all.filter(e => dueK(e.key, t)).sort((a, b) => P(a.key).due.localeCompare(P(b.key).due));
+      const un = all.filter(e => !seenK(e.key));
+      const rest = all.filter(e => seenK(e.key) && !dueK(e.key, t)).sort((a, b) => (P(a.key).due || '').localeCompare(P(b.key).due || ''));
+      q = due.concat(un, rest).slice(0, n);
+    }
+  }
+  return shuffle(q);
+}
+
+/* ---------------- 記録の集計 ---------------- */
+const taskById = id => S.set.tasks.find(t => t.id === id);
+const activeTasks = () => S.set.tasks.filter(t => t.on && MD.mod(t.mod) && MD.modeOf(t.mod, t.mode));
+function sessionsOn(day) { return S.ses.filter(s => s.day === day); }
+/** その日にタスクで答えた数（初回の解答のみ） */
+function taskDone(task, day = today()) {
+  let n = 0;
+  for (const s of S.ses) if (s.day === day && s.task === task.id) n += s.n;
+  return n;
+}
+function dayStat(day) {
+  let n = 0, ok = 0, ms = 0;
+  for (const s of S.ses) if (s.day === day) { n += s.n; ok += s.ok; ms += s.ms; }
+  const tasks = activeTasks();
+  const met = tasks.length > 0 && tasks.every(t => taskDone(t, day) >= t.n);
+  const part = n > 0;
+  return { n, ok, ms, met, part };
+}
+/** 1日の目標：今日のメニューを全部終えた日（タスク設定は今のものを使う） */
+function goalMetOn(day) {
+  if (day === today()) return dayStat(day).met;
+  // 過去の日は、その日に「今日のメニューを全部終えた」印で判定
+  return S.ses.some(s => s.day === day && s.allDone);
+}
+function streakInfo() {
+  const t = today();
+  const todayDone = goalMetOn(t);
+  let cur = 0, d = todayDone ? t : addDays(t, -1);
+  while (goalMetOn(d)) { cur++; d = addDays(d, -1); }
+  // 最長
+  const days = [...new Set(S.ses.filter(s => s.allDone).map(s => s.day))].sort();
+  let best = 0, run = 0, prev = null;
+  for (const x of days) { run = prev && diffDays(prev, x) === 1 ? run + 1 : 1; best = Math.max(best, run); prev = x; }
+  return { cur, best: Math.max(best, cur), todayDone };
+}
+function totals() {
+  let n = 0, ok = 0, ms = 0;
+  for (const s of S.ses) { n += s.n; ok += s.ok; ms += s.ms; }
+  const days = new Set(S.ses.map(s => s.day)).size;
+  return { n, ok, ms, days };
+}
+function fmtTime(ms) {
+  const m = Math.round(ms / 60000);
+  if (m < 60) return { v: m, u: '分' };
+  return { v: Math.floor(m / 60) + '.' + Math.floor((m % 60) / 6), u: '時間' };
+}
+
+/* =========================================================
+   同期（Supabase）
+   - 端末内の記録が正。ログイン中は変わった分だけ送り、全体を取り込んで新しい方を残す
+   ========================================================= */
+const Sync = {
+  client: null, user: null, busy: false, timer: null, status: 'off', err: '',
+  listeners: [],
+  on(fn) { this.listeners.push(fn); },
+  emit() { this.listeners.forEach(f => { try { f(); } catch (e) { console.error(e); } }); },
+  setStatus(s, err = '') { this.status = s; this.err = err; this.emit(); },
+
+  async lib() {
+    if (window.supabase?.createClient) return window.supabase;
+    await new Promise((res, rej) => {
+      const sc = document.createElement('script');
+      sc.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js';
+      sc.onload = res; sc.onerror = () => rej(new Error('通信できません'));
+      document.head.appendChild(sc);
+    });
+    return window.supabase;
+  },
+  async init() {
+    const cfg = window.MD_CONFIG;
+    if (!cfg?.supabaseUrl) return;
+    try {
+      const lib = await this.lib();
+      this.client = lib.createClient(cfg.supabaseUrl, cfg.supabaseKey, { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'mainichi-drill-auth' } });
+      const { data } = await this.client.auth.getSession();
+      this.user = data.session?.user || null;
+      this.client.auth.onAuthStateChange((_e, session) => {
+        const was = this.user?.id;
+        this.user = session?.user || null;
+        if (this.user && this.user.id !== was) this.run(true);
+        if (!this.user) this.setStatus('off');
+      });
+      if (this.user) { S.sync.email = this.user.email; this.run(true); }
+      else this.setStatus('off');
+    } catch (e) {
+      this.setStatus('offline', e.message);
+    }
+  },
+  async signIn(email, password) {
+    if (!this.client) await this.init();
+    if (!this.client) throw new Error('接続先が設定されていません');
+    const { data, error } = await this.client.auth.signInWithPassword({ email, password });
+    if (error) throw error;
+    this.user = data.user; S.sync.email = email; save();
+    await this.run(true);
+  },
+  async signUp(email, password) {
+    if (!this.client) await this.init();
+    const { data, error } = await this.client.auth.signUp({ email, password, options: { emailRedirectTo: location.origin + location.pathname } });
+    if (error) throw error;
+    if (data.session) { this.user = data.user; S.sync.email = email; save(); await this.run(true); return 'in'; }
+    return 'confirm';
+  },
+  async signOut() {
+    if (this.client) await this.client.auth.signOut();
+    this.user = null; this.setStatus('off');
+  },
+  soon(ms = 2500) {
+    if (!this.user) return;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.run(false), ms);
+  },
+  async run(full) {
+    if (!this.client || !this.user || this.busy) return;
+    if (!navigator.onLine) { this.setStatus('offline'); return; }
+    this.busy = true; this.setStatus('syncing');
+    try {
+      await this.push();
+      if (full || Date.now() - (S.sync.last || 0) > 5 * 60000) await this.pull();
+      S.sync.last = Date.now(); save();
+      this.setStatus('ok');
+    } catch (e) {
+      console.error(e);
+      this.setStatus('error', e.message || String(e));
+    } finally { this.busy = false; }
+  },
+  async push() {
+    const c = this.client, uidv = this.user.id;
+    // 問題ごとの記録
+    const keys = Object.keys(S.sync.dirtyP);
+    for (let i = 0; i < keys.length; i += 400) {
+      const chunk = keys.slice(i, i + 400).filter(k => S.p[k]);
+      if (!chunk.length) continue;
+      const rows = chunk.map(k => ({ user_id: uidv, item_key: k, data: S.p[k], updated_at: new Date(S.p[k].u || Date.now()).toISOString() }));
+      const { error } = await c.from('md_progress').upsert(rows, { onConflict: 'user_id,item_key' });
+      if (error) throw error;
+      chunk.forEach(k => delete S.sync.dirtyP[k]);
+    }
+    // セッション
+    const sids = Object.keys(S.sync.dirtyS);
+    if (sids.length) {
+      const map = new Map(S.ses.map(s => [s.id, s]));
+      const rows = sids.filter(id => map.has(id)).map(id => ({ user_id: uidv, id, day: map.get(id).day, data: map.get(id) }));
+      for (let i = 0; i < rows.length; i += 400) {
+        const { error } = await c.from('md_sessions').upsert(rows.slice(i, i + 400), { onConflict: 'user_id,id' });
+        if (error) throw error;
+      }
+      sids.forEach(id => delete S.sync.dirtyS[id]);
+    }
+    // 設定
+    if (S.sync.dirtySet) {
+      const { error } = await c.from('md_settings').upsert({ user_id: uidv, data: S.set, updated_at: new Date(S.set.u || Date.now()).toISOString() }, { onConflict: 'user_id' });
+      if (error) throw error;
+      S.sync.dirtySet = false;
+    }
+    save();
+  },
+  async pull() {
+    const c = this.client;
+    let changed = false;
+    // 問題ごとの記録：新しい方を残す
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await c.from('md_progress').select('item_key,data').range(from, from + 999);
+      if (error) throw error;
+      for (const r of data) {
+        const loc = S.p[r.item_key];
+        if (!loc || (r.data.u || 0) > (loc.u || 0)) { S.p[r.item_key] = r.data; changed = true; delete S.sync.dirtyP[r.item_key]; }
+        else if ((loc.u || 0) > (r.data.u || 0)) S.sync.dirtyP[r.item_key] = 1;
+      }
+      if (data.length < 1000) break;
+    }
+    // セッション：足りないものを足す
+    const have = new Set(S.ses.map(s => s.id));
+    const since = addDays(today(), -400);
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await c.from('md_sessions').select('id,data').gte('day', since).range(from, from + 999);
+      if (error) throw error;
+      for (const r of data) if (!have.has(r.id)) { S.ses.push(r.data); have.add(r.id); changed = true; }
+      if (data.length < 1000) break;
+    }
+    // 端末にしかないセッションは送る
+    // （初回ログイン時：ログイン前に記録した分も同期する）
+    const { data: srv, error: e2 } = await c.from('md_sessions').select('id').gte('day', since);
+    if (e2) throw e2;
+    const onSrv = new Set(srv.map(r => r.id));
+    for (const s of S.ses) if (!onSrv.has(s.id) && s.day >= since) S.sync.dirtyS[s.id] = 1;
+    S.ses.sort((a, b) => b.at - a.at);
+    // 設定
+    const { data: st, error: e3 } = await c.from('md_settings').select('data').maybeSingle();
+    if (e3) throw e3;
+    if (st?.data && (st.data.u || 0) > (S.set.u || 0)) { S.set = merge(structuredClone(DEFAULT.set), st.data); changed = true; }
+    else if (!st || (S.set.u || 0) > (st.data?.u || 0)) S.sync.dirtySet = true;
+    save();
+    if (Object.keys(S.sync.dirtyP).length || Object.keys(S.sync.dirtyS).length || S.sync.dirtySet) await this.push();
+    if (changed) document.dispatchEvent(new CustomEvent('md:synced'));
+  },
+};
+addEventListener('online', () => Sync.run(false));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') Sync.run(false); });

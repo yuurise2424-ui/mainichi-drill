@@ -1,0 +1,1097 @@
+/* =========================================================
+   毎日ドリル — 画面と出題
+   ========================================================= */
+'use strict';
+const VERSION = '1.0.0';
+
+/* ---------------- 見た目 ---------------- */
+const mqDark = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+  const th = window.THEMES[S.set.theme] || window.THEMES.blue;
+  const dark = S.set.dark === 'dark' || (S.set.dark === 'system' && mqDark.matches);
+  const sch = dark ? th.dark : th.light;
+  const root = document.documentElement;
+  for (const k in sch) root.style.setProperty('--md-' + k, sch[k]);
+  root.dataset.dark = dark ? '1' : '0';
+  $('#metaTheme').setAttribute('content', sch.surface);
+}
+mqDark.addEventListener?.('change', applyTheme);
+
+const buzz = p => { if (S.set.haptics && navigator.vibrate) try { navigator.vibrate(p); } catch (e) { /* なし */ } };
+let snackTimer;
+function snack(msg, action, fn) {
+  const el = $('#snackbar');
+  el.innerHTML = `<span>${esc(msg)}</span>` + (action ? ` <button class="btn text small" id="snackAct" style="float:right;margin:-6px -8px -6px 8px;color:var(--md-inverse-primary)">${esc(action)}</button>` : '');
+  el.classList.add('show');
+  if (action) $('#snackAct').onclick = () => { el.classList.remove('show'); fn && fn(); };
+  clearTimeout(snackTimer); snackTimer = setTimeout(() => el.classList.remove('show'), action ? 6000 : 2800);
+}
+window.snack = snack;
+const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+function countUp(el, to, dur = 900, suffix = '') {
+  if (!el) return;
+  if (reduced()) { el.textContent = to + suffix; return; }
+  const t0 = performance.now();
+  const step = now => {
+    const p = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - p, 3);
+    el.textContent = Math.round(to * e) + suffix;
+    if (p < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+document.addEventListener('pointerdown', e => {
+  const el = e.target.closest('.ripple'); if (!el || el.disabled) return;
+  const r = el.getBoundingClientRect(), size = Math.max(r.width, r.height) * 2;
+  const w = document.createElement('span');
+  w.className = 'ripple-wave';
+  w.style.cssText = `width:${size}px;height:${size}px;left:${e.clientX - r.left - size / 2}px;top:${e.clientY - r.top - size / 2}px`;
+  el.appendChild(w); setTimeout(() => w.remove(), 700);
+}, { passive: true });
+// 発音ボタン（どの画面でも）
+document.addEventListener('click', e => { const b = e.target.closest('[data-say]'); if (b) { e.stopPropagation(); window.mdSpeak?.(b.dataset.say); } }, true);
+
+const modName = (mid, mode) => { const m = MD.mod(mid), md = MD.modeOf(mid, mode); return m ? m.name + (md && m.modes.length > 1 ? '・' + md.name : '') : mid; };
+const toneOf = mid => MD.mod(mid)?.tone || 'sd';
+
+/* ---------------- 戻る操作（Androidの戻るボタン対応） ---------------- */
+const stack = [];
+let skipPop = 0;
+const popWaiters = [];
+function pushLayer(id, close, onBack) { stack.push({ id, close, onBack }); history.pushState({ d: stack.length }, ''); }
+function closeLayers(k = 1) {
+  k = Math.min(k, stack.length); if (!k) return Promise.resolve();
+  for (let i = 0; i < k; i++) stack.pop().close();
+  skipPop++; history.go(-k);
+  return new Promise(res => {
+    let done = false; const fin = () => { if (!done) { done = true; res(); } };
+    popWaiters.push(fin); setTimeout(fin, 700);
+  });
+}
+addEventListener('popstate', () => {
+  if (skipPop) { skipPop--; const w = popWaiters.shift(); w && w(); return; }
+  const top = stack[stack.length - 1]; if (!top) return;
+  if (top.onBack && top.onBack() === false) { history.pushState({ d: stack.length }, ''); return; }
+  stack.pop(); top.close();
+});
+function openLayer(id) {
+  const el = $('#' + id); el.classList.add('open'); el.setAttribute('aria-hidden', 'false');
+  document.body.classList.add('in-layer'); $('#navbar').classList.add('hide');
+}
+function hideLayer(id) {
+  const el = $('#' + id); el.classList.remove('open'); el.setAttribute('aria-hidden', 'true');
+  if (!$$('.layer.open').length) { document.body.classList.remove('in-layer'); $('#navbar').classList.remove('hide'); }
+}
+
+/* ---------------- タブ ---------------- */
+let tab = 'home';
+const RENDER = { home: () => renderHome(), study: () => renderStudy(), stats: () => renderStats(), settings: () => renderSettings() };
+function go(t, instant) {
+  if (t === tab && !instant) { scrollTo({ top: 0, behavior: 'smooth' }); return; }
+  tab = t;
+  $$('.screen').forEach(s => s.classList.remove('active', 'enter'));
+  const s = $('#' + t); s.classList.add('active'); if (!instant) { void s.offsetWidth; s.classList.add('enter'); }
+  $$('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.go === t));
+  scrollTo(0, 0);
+  RENDER[t]();
+}
+const renderCurrentTab = () => RENDER[tab]();
+$('#navbar').addEventListener('click', e => { const b = e.target.closest('.nav-item'); if (b) { buzz(5); go(b.dataset.go); } });
+let lastY = 0;
+addEventListener('scroll', () => {
+  const y = scrollY;
+  $$('.screen.active .topbar').forEach(h => h.classList.toggle('scrolled', y > 4));
+  const fab = $('#fabStart');
+  if (tab === 'study') { if (y > lastY + 6) fab.classList.add('collapsed'); else if (y < lastY - 6) fab.classList.remove('collapsed'); }
+  lastY = y;
+}, { passive: true });
+
+/* 同期の表示 */
+function syncPillHTML() {
+  if (!Sync.user) return `<span class="ms">cloud_off</span>未ログイン`;
+  return ({
+    syncing: `<span class="ms spin">sync</span>同期中`,
+    ok: `<span class="ms">cloud_done</span>同期済み`,
+    error: `<span class="ms">sync_problem</span>同期エラー`,
+    offline: `<span class="ms">cloud_off</span>オフライン`,
+  })[Sync.status] || `<span class="ms">cloud</span>`;
+}
+Sync.on(() => {
+  const p = $('#syncPill'); if (p) { p.innerHTML = syncPillHTML(); p.dataset.st = Sync.user ? Sync.status : 'off'; }
+  if (tab === 'settings' && !$('#settingsContent input:focus')) renderSettings();
+});
+document.addEventListener('md:synced', () => { applyTheme(); if (!$('.layer.open')) renderCurrentTab(); });
+$('#syncPill').onclick = () => go('settings');
+
+/* =========================================================
+   ホーム
+   ========================================================= */
+function taskInfo(t) {
+  const m = MD.mod(t.mod);
+  const done = taskDone(t);
+  let sub;
+  if (done >= t.n) sub = `完了 ${Math.min(done, t.n)}/${t.n}${done > t.n ? `（+${done - t.n}）` : ''}`;
+  else if (m.kind === 'srs') {
+    const b = dailyBreakdownSRS(m, t.mode, t.n - done);
+    sub = `${done ? `${done}/${t.n}・` : ''}復習 ${b.review}・新しい ${b.fresh}`;
+  } else {
+    const r = m.reviewCount(t.mode);
+    sub = `${done ? `${done}/${t.n}・` : ''}${r ? `やり直し ${Math.min(r, Math.ceil((t.n - done) / 2))}・` : ''}自動で出題`;
+  }
+  return { m, done, sub, ok: done >= t.n };
+}
+function renderHome() {
+  const h = new Date().getHours();
+  $('#greet').textContent = (h < 5 ? 'こんばんは' : h < 11 ? 'おはようございます' : h < 18 ? 'こんにちは' : 'こんばんは') + `・${new Date().getMonth() + 1}月${new Date().getDate()}日（${WD[new Date().getDay()]}）`;
+  const p = $('#syncPill'); p.innerHTML = syncPillHTML(); p.dataset.st = Sync.user ? Sync.status : 'off';
+  const tasks = activeTasks();
+  const infos = tasks.map(t => ({ t, ...taskInfo(t) }));
+  const goal = tasks.reduce((a, t) => a + t.n, 0);
+  const doneN = infos.reduce((a, x) => a + Math.min(x.done, x.t.n), 0);
+  const left = infos.filter(x => !x.ok);
+  const allOk = tasks.length && !left.length;
+  const si = streakInfo();
+
+  let html = '';
+  if (S.active) {
+    const a = S.active;
+    html += `<button class="card resume ripple" id="btnResume"><span class="ms">play_circle</span><div class="txt"><b>続きから再開</b><span>${esc(modName(a.mod, a.mode))}・${a.idx + 1}/${a.queue.length}問目</span></div><span class="ms">chevron_right</span></button>`;
+  }
+  html += `
+  <article class="card filled hero ${allOk ? 'done' : ''}" id="heroCard">
+    <div class="hero-ring">
+      <svg viewBox="0 0 120 120" class="ring" aria-hidden="true"><circle cx="60" cy="60" r="52" class="ring-track"/><circle cx="60" cy="60" r="52" class="ring-bar" id="ringBar"/></svg>
+      <div class="ring-label"><span class="ring-num" id="ringNum">0</span><span class="ring-of">/ ${goal}</span></div>
+    </div>
+    <div class="hero-body">
+      <p class="hero-title">${allOk ? '今日はぜんぶ完了！' : tasks.length ? `あと ${left.length}メニュー` : 'メニューが空です'}</p>
+      <p class="hero-sub">${allOk ? 'おかわりや苦手の復習もできます' : left.length ? `次は ${esc(modName(left[0].t.mod, left[0].t.mode))}` : '設定でメニューを追加'}</p>
+      ${tasks.length ? `<button class="btn filled ripple" id="btnNextTask"><span class="ms">${allOk ? 'replay' : 'play_arrow'}</span>${allOk ? 'もう1セット' : doneN ? '続ける' : '始める'}</button>` : ''}
+    </div>
+  </article>
+  <article class="card outlined streak">
+    <div class="streak-head">
+      <span class="ms fire ${si.cur ? 'lit' : ''}">local_fire_department</span>
+      <div><p class="streak-num"><span id="streakNum">0</span><small>日連続</small></p>
+      <p class="streak-sub">${si.todayDone ? '今日も達成！この調子' : si.cur ? '今日のメニューを終えると記録が伸びます' : 'メニューを全部終えた日が記録になります'}</p></div>
+    </div>
+    <div class="week">${weekDots()}</div>
+  </article>
+  <h2 class="section-title">今日のメニュー</h2>
+  <div class="tasks">${infos.map((x, i) => `
+    <button class="task ripple ${x.ok ? 'ok' : ''}" data-task="${esc(x.t.id)}" style="animation-delay:${i * 50}ms">
+      <span class="lead tone-${x.m.tone}"><span class="ms">${x.m.modes.find(md => md.id === x.t.mode)?.icon || x.m.icon}</span></span>
+      <span class="txt"><b>${esc(modName(x.t.mod, x.t.mode))}<small>${x.t.n}${x.m.unit}</small></b><span>${esc(x.sub)}</span>
+        <i class="tbar"><i style="width:${Math.min(100, x.done / x.t.n * 100)}%"></i></i></span>
+      <span class="trail ms">${x.ok ? 'check_circle' : 'play_arrow'}</span>
+    </button>`).join('') || `<div class="empty"><span class="ms">playlist_add</span>設定 → 今日のメニュー で追加できます</div>`}
+  </div>
+  ${!Sync.user && !S.hideLoginTip ? `<div class="card tip"><span class="ms">cloud_sync</span><div class="txt"><b>ログインするとスマホとPCで記録を共有</b><span>設定 → アカウント からログインできます</span></div><button class="icon-btn ripple" id="btnTipClose" aria-label="閉じる"><span class="ms">close</span></button></div>` : ''}
+  <h2 class="section-title">科目</h2>
+  <div class="subj-grid">${MD.mods.map((m, i) => subjTile(m, i)).join('')}</div>
+  <div style="height:16px"></div>`;
+  $('#homeContent').innerHTML = html;
+
+  requestAnimationFrame(() => {
+    const bar = $('#ringBar'); if (bar) bar.style.strokeDashoffset = 326.73 * (1 - (goal ? Math.min(1, doneN / goal) : 0));
+    countUp($('#ringNum'), doneN); countUp($('#streakNum'), si.cur, 700);
+  });
+  $('#btnNextTask')?.addEventListener('click', () => { buzz(8); const x = left[0] || infos[0]; startTask(x.t); });
+  $('#btnResume')?.addEventListener('click', resumeSession);
+  $('#btnTipClose')?.addEventListener('click', () => { S.hideLoginTip = true; save(); renderHome(); });
+  $$('#homeContent .task').forEach(b => b.onclick = () => { buzz(6); startTask(taskById(b.dataset.task)); });
+  $$('#homeContent .subj').forEach(b => b.onclick = () => { S.study.mod = b.dataset.mod; S.study.mode = MD.mod(b.dataset.mod).modes[0].id; S.study.filt = {}; save(); go('study'); });
+}
+function subjTile(m, i) {
+  let line;
+  if (m.kind === 'srs') {
+    const items = m.items();
+    const keys = items.map(it => m.key(it, m.modes[0].id));
+    const mast = keys.filter(k => statusK(k) === 'master').length, seenN = keys.filter(seenK).length;
+    line = `<i class="mini-stack"><i class="m" style="width:${mast / items.length * 100}%"></i><i class="l" style="width:${(seenN - mast) / items.length * 100}%"></i></i><small>${seenN}/${items.length}${m.unit} 学習・定着 ${mast}</small>`;
+  } else {
+    let n = 0, ok = 0; for (const s of S.ses) if (s.mod === m.id) { n += s.n; ok += s.ok; }
+    line = `<small>${n ? `これまで ${n}問・正答率 ${Math.round(ok / n * 100)}％` : '問題は無限に自動で出ます'}</small>`;
+  }
+  return `<button class="subj ripple tone-${m.tone}" data-mod="${m.id}" style="animation-delay:${i * 60}ms"><span class="ms">${m.icon}</span><b>${esc(m.name)}</b>${line}</button>`;
+}
+function weekDots() {
+  const t = today(); let h = '';
+  for (let i = 6; i >= 0; i--) {
+    const d = addDays(t, -i), st = dayStat(d), met = goalMetOn(d);
+    h += `<div class="wd ${met ? 'done' : st.part ? 'part' : ''} ${i === 0 ? 'today' : ''}"><i>${met ? '<span class="ms">check</span>' : st.part ? '<span class="ms">more_horiz</span>' : ''}</i>${WD[parseD(d).getDay()]}</div>`;
+  }
+  return h;
+}
+function startTask(t) {
+  const m = MD.mod(t.mod);
+  const left = t.n - taskDone(t);
+  const n = left > 0 ? left : t.n;
+  const queue = m.kind === 'srs' ? buildDailySRS(m, t.mode, n) : m.generate(t.mode, n, t.filt || {});
+  if (!queue.length) { snack('出題できる問題がありません'); return; }
+  startSession({ mod: t.mod, mode: t.mode, kind: 'daily', task: t.id, queue, filt: t.filt || {} });
+}
+
+/* =========================================================
+   自由に学習
+   ========================================================= */
+function segmented(el, opts, value, onChange) {
+  el.innerHTML = opts.map(o => `<button role="radio" aria-checked="${o.v === value}" data-v="${o.v}"><span class="ms">check</span>${esc(o.l)}</button>`).join('');
+  el.onclick = e => { const b = e.target.closest('button'); if (!b) return; buzz(4); const o = opts.find(x => String(x.v) === b.dataset.v); onChange(o.v); };
+}
+function studyPoolSize() {
+  const st = S.study, m = MD.mod(st.mod);
+  if (m.kind === 'gen') return Infinity;
+  return m.pool(st.mode, st.filt).length;
+}
+function renderStudy() {
+  const st = S.study;
+  if (!MD.mod(st.mod)) st.mod = MD.mods[0].id;
+  const m = MD.mod(st.mod);
+  if (!m.modes.find(x => x.id === st.mode)) st.mode = m.modes[0].id;
+  st.filt = st.filt || {};
+  (m.filters || []).forEach(f => { if (f.def !== undefined && st.filt[f.id] === undefined) st.filt[f.id] = f.def; });
+
+  const picks = m.kind === 'srs'
+    ? [{ v: 'auto', l: 'おまかせ' }, { v: 'random', l: 'ランダム' }, { v: 'weak', l: '苦手優先' }, { v: 'new', l: '未学習優先' }]
+    : [{ v: 'auto', l: '新しい問題' }, { v: 'review', l: '間違えた問題だけ' }];
+  if (!picks.find(p => p.v === st.pick)) st.pick = 'auto';
+
+  let html = `<div class="field-block"><p class="label">科目</p><div class="subj-pick">${MD.mods.map(x => `
+      <button class="sp ripple tone-${x.tone} ${x.id === st.mod ? 'on' : ''}" data-mod="${x.id}"><span class="ms">${x.icon}</span><span>${esc(x.short)}</span></button>`).join('')}</div>
+      <p class="hint">${esc(m.desc)}</p></div>
+    <div class="field-block"><p class="label">形式</p><div class="segmented ${m.modes.length > 3 ? 'wrap' : ''}" id="segMode"></div></div>`;
+  (m.filters || []).forEach(f => {
+    html += `<div class="field-block"><div class="label-row"><p class="label">${esc(f.label)}</p>${f.type === 'chips' ? `<button class="btn text small ripple" data-all="${f.id}">すべて</button>` : ''}</div>
+      ${f.type === 'seg' ? `<div class="segmented" data-filt="${f.id}"></div>` : `<div class="chips" data-filt="${f.id}"></div>`}</div>`;
+  });
+  html += `<div class="field-block"><p class="label">出題数</p>
+      <div class="count-row">
+        <button class="icon-btn tonal ripple" id="cntMinus" aria-label="減らす"><span class="ms">remove</span></button>
+        <div class="count-display"><span id="cntValue">${st.count}</span><small>${m.unit}</small></div>
+        <button class="icon-btn tonal ripple" id="cntPlus" aria-label="増やす"><span class="ms">add</span></button>
+      </div>
+      <input type="range" class="slider" id="cntSlider" min="1" max="100" value="${st.count}" aria-label="出題数">
+      <div class="chips" id="cntPresets"></div><p class="hint" id="poolHint"></p></div>
+    <div class="field-block"><p class="label">出題の選び方</p><div class="segmented wrap" id="segPick"></div></div>
+    <div class="fab-space"></div>`;
+  $('#studyContent').innerHTML = html;
+
+  $$('#studyContent .sp').forEach(b => b.onclick = () => { buzz(5); st.mod = b.dataset.mod; st.mode = MD.mod(st.mod).modes[0].id; st.filt = {}; save(); renderStudy(); });
+  segmented($('#segMode'), m.modes.map(x => ({ v: x.id, l: x.name })), st.mode, v => { st.mode = v; save(); renderStudy(); });
+  (m.filters || []).forEach(f => {
+    const el = $(`[data-filt="${f.id}"]`);
+    if (f.type === 'seg') segmented(el, f.opts, st.filt[f.id], v => { st.filt[f.id] = v; if (m.filters.some(x => x.dep === f.id)) m.filters.filter(x => x.dep === f.id).forEach(x => delete st.filt[x.id]); save(); renderStudy(); });
+    else {
+      const opts = f.opts(st.filt);
+      const sel = new Set(st.filt[f.id] || []);
+      el.innerHTML = opts.map(o => `<button class="chip ripple" aria-pressed="${sel.has(o.v)}" data-v="${esc(o.v)}"><span class="ms">check</span>${esc(o.l)}${o.n ? ` <span class="n">${o.n}</span>` : ''}</button>`).join('');
+      el.onclick = e => {
+        const b = e.target.closest('.chip'); if (!b) return; buzz(4);
+        const o = opts.find(x => String(x.v) === b.dataset.v);
+        const cur = new Set(st.filt[f.id] || []);
+        cur.has(o.v) ? cur.delete(o.v) : cur.add(o.v);
+        st.filt[f.id] = [...cur]; save(); renderStudy();
+      };
+      $(`[data-all="${f.id}"]`).onclick = () => { st.filt[f.id] = []; save(); renderStudy(); };
+    }
+  });
+  segmented($('#segPick'), picks, st.pick, v => { st.pick = v; save(); renderStudy(); });
+  const setCount = (v, bump = true) => {
+    const max = Math.min(studyPoolSize(), 200);
+    st.count = Math.max(1, Math.min(v, max)); save();
+    const el = $('#cntValue'); el.textContent = st.count;
+    if (bump) { el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
+    const sl = $('#cntSlider'); sl.max = Math.min(max, 100); sl.value = Math.min(st.count, sl.max);
+    sl.style.setProperty('--p', ((sl.value - 1) / Math.max(1, sl.max - 1) * 100) + '%');
+    updateStudyHint();
+  };
+  $('#cntMinus').onclick = () => { buzz(4); setCount(st.count - 1); };
+  $('#cntPlus').onclick = () => { buzz(4); setCount(st.count + 1); };
+  $('#cntSlider').oninput = e => setCount(+e.target.value, false);
+  const pool = studyPoolSize();
+  const presets = [5, 10, 15, 20, 30, 50].filter(n => n < pool);
+  if (pool !== Infinity && pool <= 200) presets.push(pool);
+  $('#cntPresets').innerHTML = presets.map(n => `<button class="chip ripple" data-n="${n}" aria-pressed="${st.count === n}"><span class="ms">check</span>${n === pool ? `全部（${n}）` : n}</button>`).join('');
+  $('#cntPresets').onclick = e => { const b = e.target.closest('.chip'); if (b) { buzz(4); setCount(+b.dataset.n); $$('#cntPresets .chip').forEach(c => c.setAttribute('aria-pressed', c === b)); } };
+  setCount(st.count, false);
+  $('#fabStart').onclick = startStudy;
+}
+function updateStudyHint() {
+  const st = S.study, m = MD.mod(st.mod);
+  let hint;
+  if (m.kind === 'srs') {
+    const pool = m.pool(st.mode, st.filt);
+    const keys = pool.map(it => m.key(it, st.mode));
+    hint = `範囲：${pool.length}${m.unit}（未学習 ${keys.filter(k => !seenK(k)).length}・復習期限 ${keys.filter(k => dueK(k)).length}・定着 ${keys.filter(k => statusK(k) === 'master').length}）`;
+  } else hint = `間違えてやり直し待ちの問題：${m.reviewCount(st.mode)}問`;
+  $('#poolHint').textContent = hint;
+  $('#fabLabel').textContent = `${st.count}${m.unit}で開始`;
+}
+function startStudy() {
+  const st = S.study, m = MD.mod(st.mod);
+  let queue;
+  if (m.kind === 'srs') queue = buildCustomSRS(m, st.mode, st.count, st.pick, st.filt);
+  else queue = m.generate(st.mode, st.count, st.filt, st.pick === 'review' ? { reviewOnly: true } : { review: false });
+  if (!queue.length) { snack(st.pick === 'review' ? 'やり直し待ちの問題はありません' : '範囲に問題がありません'); return; }
+  buzz(10);
+  startSession({ mod: st.mod, mode: st.mode, kind: 'free', queue, filt: st.filt });
+}
+
+/* =========================================================
+   出題
+   ========================================================= */
+let SES = null, shownAt = 0, flipped = false, answered = false, curQ = null;
+function startSession({ mod, mode, kind, task, queue, filt, label }) {
+  const m = MD.mod(mod);
+  SES = {
+    id: uid(), mod, mode, kind, task: task || null, label: label || '', filt: filt || {},
+    queue: queue.map(e => m.kind === 'srs' ? { key: e.key, id: e.item.id } : { key: e.key, item: e.item, review: !!e.review }),
+    idx: 0, phase: 'main', retry: [], first: {}, ms: 0, nw: 0, ty: {}, qc: {}, started: Date.now(),
+  };
+  S.active = SES; save();
+  openSession();
+}
+function resumeSession() { SES = S.active; if (!SES || !MD.mod(SES.mod)) { S.active = null; save(); renderHome(); return; } openSession(); }
+function openSession() {
+  openLayer('session');
+  pushLayer('session', () => hideLayer('session'), () => { confirmQuit(); return false; });
+  showQ();
+}
+function confirmQuit() {
+  const n = Object.keys(SES.first).length;
+  dialog({
+    icon: 'pause_circle', title: '中断しますか？',
+    body: n ? `ここまでの ${n}問 の結果は記録済みです。あとで「続きから再開」できます。` : 'あとで「続きから再開」できます。',
+    actions: [{ l: '続ける' }, { l: '中断する', primary: true, fn: () => { stopTimer(); closeLayers(1); SES = null; renderCurrentTab(); } }],
+  });
+}
+$('#btnQuit').onclick = () => confirmQuit();
+
+const curE = () => SES.queue[SES.idx];
+function itemOf(e) { const m = MD.mod(SES.mod); return m.kind === 'srs' ? m.get(e.id) : e.item; }
+function showQ() {
+  const e = curE();
+  if (!e) return finishSession();
+  const m = MD.mod(SES.mod), it = itemOf(e);
+  if (!it) { SES.idx++; return showQ(); }
+  flipped = false; answered = false; shownAt = Date.now();
+  const n = SES.queue.length, i = SES.idx;
+  $('#sessCount').textContent = `${i + 1} / ${n}`;
+  $('#sessBar').style.width = (i / n * 100) + '%';
+  // 問題（選択肢の並びを保つため、作った問題は覚えておく）
+  const qk = SES.phase + ':' + e.key;
+  if (!SES.qc[qk]) SES.qc[qk] = m.question(it, SES.mode);
+  curQ = SES.qc[qk];
+  const st = P(e.key);
+  const tag = SES.phase === 'retry' ? '<span class="badge err"><span class="ms">replay</span>やり直し</span>'
+    : e.review ? '<span class="badge err"><span class="ms">history</span>前に間違えた問題</span>'
+    : m.kind === 'srs' && !(st && st.s) ? '<span class="badge new"><span class="ms">fiber_new</span>はじめて</span>'
+    : m.kind === 'srs' && dueK(e.key) ? '<span class="badge"><span class="ms">history</span>復習</span>' : '';
+  $('#sessPhase').innerHTML = `<span class="badge">${esc(SES.kind === 'daily' ? '今日のメニュー' : SES.kind === 'weak' ? '苦手の復習' : '自由に学習')}・${esc(modName(SES.mod, SES.mode))}</span>${tag}`;
+  stopTimer();
+  ({ flash: renderFlash, choice: renderChoice, write: renderWrite, number: renderNumber })[curQ.type](curQ);
+  if (curQ.speakFront && S.set.speak) setTimeout(() => window.mdSpeak?.(curQ.speakFront), 250);
+}
+function hideStages(show) {
+  $('#flip').classList.toggle('show', show === 'flip');
+  $('#quiz').classList.toggle('show', show === 'quiz');
+  $('#quiz').className = 'quiz' + (show === 'quiz' ? ' show' : '');
+}
+
+/* --- カード --- */
+function renderFlash(q) {
+  hideStages('flip');
+  const flip = $('#flip');
+  flip.classList.remove('flipped', 'swipe-l', 'swipe-r', 'dealt'); $('#flipInner').style.transform = '';
+  $('#faceFront').innerHTML = `<div class="q-meta">${q.badges || ''}</div>${q.front}<p class="tap-hint"><span class="ms">touch_app</span>タップして答えを見る</p>`;
+  $('#faceBack').innerHTML = `<div class="q-meta">${q.badges || ''}</div>${q.back}`;
+  $('#faceFront').scrollTop = 0; $('#faceBack').scrollTop = 0;
+  void flip.offsetWidth; flip.classList.add('dealt');
+  $('#sessActions').innerHTML = `<button class="btn tonal big ripple" id="btnReveal"><span class="ms">visibility</span>答えを見る</button>`;
+  $('#btnReveal').onclick = reveal;
+}
+function reveal() {
+  if (flipped || curQ.type !== 'flash') return;
+  flipped = true; buzz(6);
+  const flip = $('#flip'); flip.classList.remove('dealt'); flip.classList.add('flipped');
+  gradeButtons('わからない', '思い出せた', 'すぐ分かった');
+}
+function gradeButtons(a, h, g, labels = ['もう一度', 'あいまい', '覚えた']) {
+  $('#sessActions').innerHTML = `
+    <button class="btn error grade ripple" data-g="again"><span>${labels[0]}</span><small>${a}</small></button>
+    <button class="btn tonal grade ripple" data-g="hard"><span>${labels[1]}</span><small>${h}</small></button>
+    <button class="btn filled grade ripple" data-g="good"><span>${labels[2]}</span><small>${g}</small></button>`;
+}
+$('#flip').addEventListener('click', () => { if (!flipped && !dragMoved) reveal(); });
+$('#sessActions').addEventListener('click', e => {
+  const b = e.target.closest('[data-g]'); if (b) gradeSelf(b.dataset.g);
+  if (e.target.closest('#btnNext')) nextQ();
+});
+let dragX = 0, dragStart = null, dragMoved = false;
+$('#flip').addEventListener('pointerdown', e => { if (!flipped || answered || e.target.closest('[data-say]')) return; dragStart = { x: e.clientX, y: e.clientY }; dragMoved = false; dragX = 0; });
+addEventListener('pointermove', e => {
+  if (!dragStart) return;
+  const dx = e.clientX - dragStart.x, dy = e.clientY - dragStart.y;
+  if (!dragMoved && Math.abs(dx) < 12) return;
+  if (!dragMoved && Math.abs(dy) > Math.abs(dx)) { dragStart = null; return; }
+  dragMoved = true; dragX = dx;
+  const inner = $('#flipInner'); inner.style.transition = 'none';
+  inner.style.transform = `rotateY(180deg) translateX(${-dx}px) rotate(${-dx / 25}deg)`;
+});
+addEventListener('pointerup', () => {
+  if (!dragStart) return;
+  const inner = $('#flipInner'); dragStart = null; inner.style.transition = '';
+  inner.style.transform = '';
+  if (dragMoved && Math.abs(dragX) > 90) gradeSelf(dragX > 0 ? 'good' : 'again');
+  setTimeout(() => dragMoved = false, 0);
+});
+function gradeSelf(g) {
+  if (answered) return;
+  if (curQ.type === 'flash' && !flipped) return;
+  if (curQ.type === 'write' && !flipped) return;
+  answered = true;
+  buzz(g === 'good' ? 12 : g === 'again' ? [20, 30, 20] : 8);
+  recordAnswer(g);
+  if (curQ.type === 'flash') { $('#flip').classList.add(g === 'again' ? 'swipe-l' : 'swipe-r'); setTimeout(nextQ, 260); }
+  else { $('#quiz').classList.add('leave'); setTimeout(nextQ, 200); }
+}
+
+/* --- 4択 --- */
+function renderChoice(q) {
+  hideStages('quiz');
+  const qz = $('#quiz'); qz.scrollTop = 0;
+  qz.innerHTML = `<div class="prompt"><div class="q-meta">${q.badges || ''}</div>${q.prompt}</div>
+    <div class="opts" id="opts">${q.opts.map((o, i) => `<button class="opt ripple ${q.termOpts ? 'term-opt' : ''}" data-i="${i}"><span class="key">${i + 1}</span><span>${o.html}</span></button>`).join('')}</div><div id="explain"></div>`;
+  $('#sessActions').innerHTML = `<button class="btn tonal big ripple" id="btnDontKnow"><span class="ms">help</span>わからない</button>`;
+  $('#btnDontKnow').onclick = () => answerChoice(-1);
+}
+$('#quiz').addEventListener('click', e => { const o = e.target.closest('.opt'); if (o && !answered && curQ?.type === 'choice') answerChoice(+o.dataset.i); });
+function answerChoice(i) {
+  if (answered) return;
+  const ok = i >= 0 && curQ.opts[i].ok;
+  $$('#opts .opt').forEach((o, j) => {
+    if (curQ.opts[j].ok) { o.classList.add('correct'); o.querySelector('.key').innerHTML = '<span class="ms">check</span>'; }
+    else if (j === i) { o.classList.add('wrong'); o.querySelector('.key').innerHTML = '<span class="ms">close</span>'; }
+    else o.classList.add('dim');
+  });
+  $('#opts').classList.add('locked');
+  buzz(ok ? 15 : [30, 40, 30]);
+  showExplain(ok, i >= 0 ? '' : '答えはこちら');
+  recordAnswer(ok ? 'good' : 'again');
+  answered = true;
+  if (curQ.speakAfter && S.set.speak) window.mdSpeak?.(curQ.speakAfter);
+  nextButton();
+}
+function showExplain(ok, alt, extra = '') {
+  $('#explain').innerHTML = `<div class="explain"><div class="verdict ${ok ? 'ok' : 'ng'}"><span class="ms">${ok ? 'check_circle' : 'cancel'}</span>${ok ? '正解！' : alt || '不正解'}${extra}</div><div style="margin-top:12px">${curQ.explain}</div></div>`;
+  setTimeout(() => $('#explain .explain')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 250);
+}
+function nextButton() {
+  $('#sessActions').innerHTML = `<button class="btn filled big ripple" id="btnNext">次へ<span class="ms" style="margin:0 -6px 0 0">arrow_forward</span></button>`;
+  setTimeout(() => $('#btnNext')?.focus({ preventScroll: true }), 50);
+}
+
+/* --- 書き（手書きで自己採点） --- */
+let pad2 = null;
+function renderWrite(q) {
+  hideStages('quiz');
+  const qz = $('#quiz'); qz.scrollTop = 0;
+  qz.innerHTML = `<div class="prompt"><div class="q-meta">${q.badges || ''}</div>${q.prompt}</div>
+    <div class="wpad-wrap"><canvas class="wpad" id="wpad"></canvas><div class="wpad-ans" id="wpadAns"></div></div>
+    <div class="wpad-tools"><button class="btn text small ripple" id="wUndo"><span class="ms">undo</span>1画もどす</button><button class="btn text small ripple" id="wClear"><span class="ms">ink_eraser</span>全部消す</button></div>
+    <div id="explain"></div>`;
+  pad2 = makePad($('#wpad'), q.cells);
+  $('#wUndo').onclick = () => pad2.undo();
+  $('#wClear').onclick = () => pad2.clear();
+  $('#sessActions').innerHTML = `<button class="btn tonal big ripple" id="btnRevealW"><span class="ms">visibility</span>答え合わせ</button>`;
+  $('#btnRevealW').onclick = revealWrite;
+}
+function revealWrite() {
+  if (flipped) return;
+  flipped = true; buzz(6);
+  const ans = $('#wpadAns');
+  ans.innerHTML = [...curQ.answerText].map(ch => `<span>${esc(ch)}</span>`).join('');
+  ans.style.setProperty('--cells', curQ.cells);
+  ans.classList.add('show');
+  $('#explain').innerHTML = `<div class="explain">${curQ.explain}</div>`;
+  setTimeout(() => $('#explain .explain')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 250);
+  gradeButtons('書けなかった', '少し違った', '正しく書けた', ['×', '△', '○']);
+}
+function makePad(cv, cells) {
+  const wrap = cv.parentElement;
+  const W = wrap.clientWidth;
+  const cell = Math.min(150, Math.floor(W / cells));
+  const H = cell, w = cell * cells;
+  const dpr = devicePixelRatio || 1;
+  cv.style.width = w + 'px'; cv.style.height = H + 'px';
+  wrap.style.setProperty('--cell', cell + 'px');
+  cv.width = w * dpr; cv.height = H * dpr;
+  const ctx = cv.getContext('2d'); ctx.scale(dpr, dpr);
+  const strokes = []; let cur = null;
+  const ink = () => getComputedStyle(document.documentElement).getPropertyValue('--md-on-surface').trim() || '#000';
+  const guide = () => getComputedStyle(document.documentElement).getPropertyValue('--md-outline-variant').trim() || '#ccc';
+  function draw() {
+    ctx.clearRect(0, 0, w, H);
+    ctx.strokeStyle = guide(); ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+    for (let i = 0; i < cells; i++) {
+      const x0 = i * cell;
+      ctx.beginPath(); ctx.moveTo(x0 + cell / 2, 6); ctx.lineTo(x0 + cell / 2, H - 6); ctx.moveTo(x0 + 6, H / 2); ctx.lineTo(x0 + cell - 6, H / 2); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    for (let i = 1; i < cells; i++) { ctx.beginPath(); ctx.moveTo(i * cell, 0); ctx.lineTo(i * cell, H); ctx.stroke(); }
+    ctx.strokeStyle = ink(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (const s of strokes) {
+      if (!s.length) continue;
+      ctx.beginPath(); ctx.moveTo(s[0].x, s[0].y);
+      for (let i = 1; i < s.length; i++) {
+        const p = s[i];
+        ctx.lineWidth = Math.max(2.5, cell / 28) * (0.75 + (p.p || .5) * .5);
+        const mx = (s[i - 1].x + p.x) / 2, my = (s[i - 1].y + p.y) / 2;
+        ctx.quadraticCurveTo(s[i - 1].x, s[i - 1].y, mx, my);
+      }
+      if (s.length === 1) { ctx.lineWidth = cell / 24; ctx.lineTo(s[0].x + .1, s[0].y); }
+      ctx.stroke();
+    }
+  }
+  const pos = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, p: e.pressure || .5 }; };
+  cv.onpointerdown = e => { if (flipped) return; e.preventDefault(); cv.setPointerCapture(e.pointerId); cur = [pos(e)]; strokes.push(cur); draw(); };
+  cv.onpointermove = e => { if (!cur) return; e.preventDefault(); cur.push(pos(e)); draw(); };
+  cv.onpointerup = cv.onpointercancel = () => { cur = null; };
+  draw();
+  return { undo() { strokes.pop(); draw(); }, clear() { strokes.length = 0; draw(); }, get empty() { return !strokes.length; } };
+}
+
+/* --- 暗算（テンキーで入力） --- */
+let numBuf = '', timerId = null;
+function stopTimer() { clearInterval(timerId); timerId = null; }
+function renderNumber(q) {
+  hideStages('quiz');
+  numBuf = '';
+  const qz = $('#quiz'); qz.classList.add('num'); qz.scrollTop = 0;
+  qz.innerHTML = `<div class="prompt"><div class="q-meta">${q.badges || ''}<span class="badge timer"><span class="ms">timer</span><span id="tmr">0.0</span>秒</span></div>${q.prompt}</div>
+    <div class="num-disp" id="numDisp"><span id="numVal" class="ph">答えを入力</span><small>${esc(q.unit)}</small></div>
+    <div id="explain"></div>
+    <div class="keypad" id="keypad">${['7', '8', '9', '4', '5', '6', '1', '2', '3', q.neg ? '−' : '00', '0', '.'].map(k => `<button class="key ripple" data-k="${k}">${k}</button>`).join('')}
+      <button class="key fn ripple" data-k="bs" aria-label="1文字消す"><span class="ms">backspace</span></button>
+      <button class="key ok ripple" data-k="ok"><span class="ms">keyboard_return</span>決定</button></div>`;
+  $('#sessActions').innerHTML = '';
+  const t0 = Date.now();
+  timerId = setInterval(() => { const el = $('#tmr'); if (el) el.textContent = ((Date.now() - t0) / 1000).toFixed(1); }, 100);
+  $('#keypad').onclick = e => { const b = e.target.closest('[data-k]'); if (b) numKey(b.dataset.k); };
+}
+function numKey(k) {
+  if (answered) { if (k === 'ok') nextQ(); return; }
+  buzz(4);
+  if (k === 'ok') return submitNumber();
+  if (k === 'bs') numBuf = numBuf.slice(0, -1);
+  else if (k === '−' || k === '-') numBuf = numBuf.startsWith('-') ? numBuf.slice(1) : '-' + numBuf;
+  else if (k === '.') { if (!numBuf.includes('.')) numBuf += numBuf.replace('-', '') ? '.' : '0.'; }
+  else if (numBuf.replace(/[-.]/g, '').length < 12) numBuf += k;
+  const v = $('#numVal');
+  if (!numBuf) { v.textContent = '答えを入力'; v.classList.add('ph'); }
+  else {
+    v.classList.remove('ph');
+    const [i, d] = numBuf.split('.');
+    const neg = i.startsWith('-');
+    const iv = i.replace('-', '');
+    v.textContent = (neg ? '−' : '') + (iv ? Number(iv).toLocaleString('ja-JP') : '0') + (d !== undefined ? '.' + d : '');
+  }
+}
+function submitNumber() {
+  if (!numBuf || numBuf === '-') { $('#numDisp').classList.remove('shake'); void $('#numDisp').offsetWidth; $('#numDisp').classList.add('shake'); return; }
+  stopTimer();
+  const v = parseFloat(numBuf);
+  const ok = Math.abs(v - curQ.answer) <= Math.max(curQ.tol, 1e-6);
+  const sec = ((Date.now() - shownAt) / 1000).toFixed(1);
+  $('#numDisp').classList.add(ok ? 'right' : 'wrong');
+  $('#keypad').classList.add('done');
+  buzz(ok ? 15 : [30, 40, 30]);
+  showExplain(ok, `不正解（答え ${fmtN(curQ.answer)}${curQ.unit}）`, `<span class="v-time">${sec}秒</span>`);
+  recordAnswer(ok ? 'good' : 'again');
+  answered = true;
+  const okBtn = $('#keypad [data-k="ok"]'); okBtn.innerHTML = '<span class="ms">arrow_forward</span>次へ';
+}
+addEventListener('keydown', e => {
+  if (!SES || !$('#session').classList.contains('open') || $('#dialogScrim').classList.contains('open')) return;
+  if (e.target.matches('input,textarea')) return;
+  if (curQ?.type === 'number') {
+    if (/^[0-9]$/.test(e.key)) numKey(e.key);
+    else if (e.key === '.') numKey('.');
+    else if (e.key === '-') numKey('-');
+    else if (e.key === 'Backspace') numKey('bs');
+    else if (e.key === 'Enter') numKey('ok');
+    else return;
+    e.preventDefault(); return;
+  }
+  if (curQ?.type === 'choice' && !answered && /^[1-4]$/.test(e.key)) { answerChoice(+e.key - 1); e.preventDefault(); return; }
+  if (e.key === 'Enter' || e.key === ' ') {
+    if (answered && $('#btnNext')) { nextQ(); e.preventDefault(); }
+    else if (curQ?.type === 'flash' && !flipped) { reveal(); e.preventDefault(); }
+    else if (curQ?.type === 'write' && !flipped) { revealWrite(); e.preventDefault(); }
+  }
+  if (flipped && !answered && (curQ?.type === 'flash' || curQ?.type === 'write')) {
+    const g = { 1: 'again', 2: 'hard', 3: 'good' }[e.key]; if (g) gradeSelf(g);
+  }
+});
+
+/* --- 記録 --- */
+function recordAnswer(g) {
+  const e = curE(), m = MD.mod(SES.mod);
+  const dt = Math.min(Date.now() - shownAt, 120000);
+  if (SES.phase === 'main' && !SES.first[e.key]) {
+    SES.first[e.key] = g;
+    if (m.kind === 'srs') { if (applyGrade(e.key, g)) SES.nw++; }
+    else {
+      m.record(e, g !== 'again');
+      const t = e.item.t; const r = SES.ty[t] || (SES.ty[t] = [0, 0, 0]); r[0]++; if (g !== 'again') r[1]++; r[2] += dt;
+    }
+  }
+  SES.ms += dt;
+  if (g === 'again') SES.retry.push(e);
+  save();
+}
+function nextQ() {
+  stopTimer();
+  SES.idx++;
+  if (SES.idx >= SES.queue.length) {
+    if (SES.retry.length) {
+      SES.phase = 'retry'; SES.queue = shuffle(SES.retry); SES.retry = []; SES.idx = 0;
+      save(); snack(`間違えた ${SES.queue.length}問 をもう一度`);
+    } else { save(); return finishSession(); }
+  }
+  save(); showQ();
+}
+
+/* --- 結果 --- */
+function nextOpenTask(exceptId) { return activeTasks().find(t => t.id !== exceptId && taskDone(t) < t.n); }
+function finishSession() {
+  stopTimer();
+  const ses = SES, m = MD.mod(ses.mod);
+  const firsts = Object.values(ses.first), n = firsts.length, ok = firsts.filter(g => g !== 'again').length;
+  const missed = Object.keys(ses.first).filter(k => ses.first[k] === 'again');
+  const t = today();
+  const wasMet = dayStat(t).met;
+  let rec = null;
+  if (n) {
+    rec = { id: ses.id, day: t, at: Date.now(), mod: ses.mod, mode: ses.mode, kind: ses.kind, task: ses.task, n, ok, ms: ses.ms, nw: ses.nw, miss: missed.slice(0, 60) };
+    if (Object.keys(ses.ty).length) rec.ty = ses.ty;
+    if (m.kind === 'gen') rec.missQ = ses.queue.filter(e => missed.includes(e.key)).slice(0, 30).map(e => e.item);
+    S.ses.unshift(rec);
+    if (!wasMet && dayStat(t).met) rec.allDone = true;
+    if (S.ses.length > 3000) S.ses.length = 3000;
+    S.sync.dirtyS[rec.id] = 1;
+  }
+  S.active = null; SES = null; save();
+  Sync.soon(400);
+  $('#sessBar').style.width = '100%';
+
+  const si = streakInfo();
+  const pct = n ? Math.round(ok / n * 100) : 0;
+  const tm = Math.round(ses.ms / 1000);
+  const allDone = rec?.allDone;
+  const nextT = ses.kind === 'daily' ? nextOpenTask(ses.task) : null;
+  const title = allDone ? '今日のメニュー完了！' : pct >= 80 ? 'すばらしい！' : pct >= 50 ? 'おつかれさま！' : 'よく頑張りました';
+  const missRows = m.kind === 'srs'
+    ? missed.map(k => ses.queue.find(e => e.key === k)).filter(Boolean).map(e => m.get(e.id)).filter(Boolean).map(it => rowHTML(m, it, m.key(it, ses.mode)))
+    : (rec?.missQ || []).map(p => `<div class="term-row"><span class="st w"></span><span class="txt"><b>${esc(p.q)}</b><span>答え ${fmtN(p.a)}${esc(p.unit || '')}</span></span></div>`);
+  $('#resultWrap').innerHTML = `
+    <div class="res-badge ${allDone ? 'gold' : ''}"><span class="ms">${allDone ? 'emoji_events' : pct >= 80 ? 'military_tech' : 'task_alt'}</span></div>
+    <h2 class="res-title">${title}</h2>
+    <p class="res-sub">${esc(modName(ses.mod, ses.mode))}</p>
+    <p class="res-score"><span id="resPct">0</span><small>%</small></p>
+    ${si.todayDone && allDone ? `<div class="res-streak"><span class="ms">local_fire_department</span>${si.cur}日連続で達成</div>` : ''}
+    <div class="res-grid">
+      <div><b>${ok}<small style="font-size:13px">/${n}</small></b><span>正解</span></div>
+      <div><b>${Math.floor(tm / 60)}:${pad(tm % 60)}</b><span>時間</span></div>
+      <div><b>${m.kind === 'srs' ? ses.nw : n ? (tm / n).toFixed(1) : 0}</b><span>${m.kind === 'srs' ? 'はじめての問題' : '1問の平均秒'}</span></div>
+    </div>
+    <div class="res-actions">
+      ${nextT ? `<button class="btn filled ripple" id="resNext"><span class="ms">skip_next</span>次へ：${esc(modName(nextT.mod, nextT.mode))} ${nextT.n - taskDone(nextT)}${MD.mod(nextT.mod).unit}</button>` : ''}
+      <button class="btn ${nextT ? 'tonal' : 'filled'} ripple" id="resMore"><span class="ms">replay</span>同じ条件でもう一度</button>
+      ${missed.length && m.kind === 'srs' ? `<button class="btn tonal ripple" id="resMissed"><span class="ms">heart_broken</span>間違えた ${missed.length}問 を復習</button>` : ''}
+      <button class="btn text ripple" id="resHome">ホームへ</button>
+    </div>
+    ${missRows.length ? `<div class="res-list"><h3>間違えた問題</h3><div class="set-group">${missRows.join('')}</div></div>` : ''}`;
+  hideLayer('session');
+  openLayer('result');
+  stack[stack.length - 1] = { id: 'result', close: () => { hideLayer('result'); renderCurrentTab(); } };
+  countUp($('#resPct'), pct, 1000);
+  buzz(allDone ? [40, 60, 40, 60, 80] : 20);
+  if (allDone || pct === 100) confetti();
+
+  $('#resHome').onclick = () => { closeLayers(1); go('home', true); };
+  $('#resNext')?.addEventListener('click', async () => { await closeLayers(1); startTask(nextT); });
+  $('#resMore').onclick = async () => {
+    await closeLayers(1);
+    if (ses.kind === 'daily') startTask(taskById(ses.task) || { mod: ses.mod, mode: ses.mode, n: ses.queue.length, id: ses.task });
+    else if (m.kind === 'srs') startSession({ mod: ses.mod, mode: ses.mode, kind: ses.kind, queue: buildCustomSRS(m, ses.mode, S.study.count, ses.kind === 'weak' ? 'weak' : S.study.pick, ses.filt), filt: ses.filt });
+    else startSession({ mod: ses.mod, mode: ses.mode, kind: ses.kind, queue: m.generate(ses.mode, S.study.count, ses.filt, { review: false }), filt: ses.filt });
+  };
+  $('#resMissed')?.addEventListener('click', async () => {
+    await closeLayers(1);
+    const q = missed.map(k => { const e = ses.queue.find(x => x.key === k); return e && { key: k, item: m.get(e.id) }; }).filter(Boolean);
+    startSession({ mod: ses.mod, mode: ses.mode, kind: 'weak', queue: shuffle(q) });
+  });
+  $('#resultWrap').onclick = e => { const r = e.target.closest('.term-row[data-mod]'); if (r) openSheet(r.dataset.mod, r.dataset.id); };
+}
+
+/* 紙吹雪 */
+function confetti() {
+  if (reduced()) return;
+  const cv = $('#confetti'), ctx = cv.getContext('2d'), dpr = devicePixelRatio || 1;
+  cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const cs = getComputedStyle(document.documentElement);
+  const cols = ['--md-primary', '--md-tertiary', '--md-success', '--md-error', '--md-secondary'].map(v => cs.getPropertyValue(v).trim()).concat(['#ffc107']);
+  const Pp = Array.from({ length: 140 }, () => ({
+    x: innerWidth / 2 + (Math.random() - .5) * 80, y: innerHeight * .32,
+    vx: (Math.random() - .5) * 14, vy: -Math.random() * 14 - 4, s: 5 + Math.random() * 6,
+    r: Math.random() * 6, vr: (Math.random() - .5) * .4, c: cols[Math.random() * cols.length | 0], sh: Math.random() < .5,
+  }));
+  const t0 = performance.now();
+  (function f(now) {
+    const el = now - t0;
+    ctx.clearRect(0, 0, innerWidth, innerHeight);
+    for (const p of Pp) {
+      p.vy += .35; p.vx *= .99; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r); ctx.fillStyle = p.c;
+      ctx.globalAlpha = Math.max(0, 1 - el / 2600);
+      if (p.sh) ctx.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2); else { ctx.beginPath(); ctx.arc(0, 0, p.s / 3, 0, 7); ctx.fill(); }
+      ctx.restore();
+    }
+    if (el < 2600) requestAnimationFrame(f); else ctx.clearRect(0, 0, innerWidth, innerHeight);
+  })(t0);
+}
+
+/* =========================================================
+   記録
+   ========================================================= */
+let weakTab = null;
+function renderStats() {
+  const tt = totals(), si = streakInfo();
+  const time = fmtTime(tt.ms);
+  $('#statsSince').textContent = `${S.since.replace(/-/g, '/')} から ・ 学習した日 ${tt.days}日`;
+  const t = today();
+  // ヒートマップ（18週）
+  const weeks = 18;
+  const firstDay = addDays(t, -((weeks - 1) * 7 + parseD(t).getDay()));
+  const byDay = {}; for (const s of S.ses) byDay[s.day] = (byDay[s.day] || 0) + s.n;
+  const goal = activeTasks().reduce((a, x) => a + x.n, 0) || 30;
+  let heat = '';
+  for (let i = 0; i < weeks * 7; i++) {
+    const d = addDays(firstDay, i);
+    if (d > t) { heat += '<i class="void"></i>'; continue; }
+    const v = byDay[d] || 0;
+    const l = v === 0 ? '' : goalMetOn(d) ? 'l4' : v >= goal * .66 ? 'l3' : v >= goal * .33 ? 'l2' : 'l1';
+    heat += `<i class="${l} ${d === t ? 'today' : ''}" title="${d}：${v}問" style="animation-delay:${i * 3}ms"></i>`;
+  }
+  // 14日の棒グラフ
+  const days14 = Array.from({ length: 14 }, (_, i) => addDays(t, i - 13));
+  const st14 = days14.map(d => dayStat(d));
+  const max = Math.max(goal, ...st14.map(x => x.n), 1);
+  const bars = days14.map((d, i) => {
+    const x = st14[i];
+    return `<div class="bar ${d === t ? 'today' : ''}"><div class="col" style="height:${x.n / max * 100}%;animation-delay:${i * 30}ms"><i style="height:${x.n ? x.ok / x.n * 100 : 0}%"></i></div><small>${parseD(d).getDate()}</small></div>`;
+  }).join('');
+  // 科目ごと
+  const subj = MD.mods.map(m => {
+    if (m.kind === 'srs') {
+      const items = m.items();
+      return m.modes.filter((md, i, arr) => arr.findIndex(x => m.key(items[0], x.id) === m.key(items[0], md.id)) === i).map(md => {
+        const keys = items.map(it => m.key(it, md.id));
+        const mast = keys.filter(k => statusK(k) === 'master').length, sn = keys.filter(seenK).length, due = keys.filter(k => dueK(k)).length;
+        return `<div class="mastery-row"><div class="mastery-top"><b><span class="dot tone-${m.tone}"></span>${esc(modName(m.id, md.id))}</b><span>定着 ${mast}・学習中 ${sn - mast}・全 ${items.length}${due ? `・期限 ${due}` : ''}</span></div>
+          <div class="stack"><i class="m" style="width:${mast / items.length * 100}%"></i><i class="l" style="width:${(sn - mast) / items.length * 100}%"></i></div></div>`;
+      }).join('');
+    }
+    const agg = {};
+    for (const s of S.ses) if (s.mod === m.id && s.ty) for (const k in s.ty) { const a = agg[k] || (agg[k] = [0, 0, 0]); a[0] += s.ty[k][0]; a[1] += s.ty[k][1]; a[2] += s.ty[k][2]; }
+    const rows = Object.entries(agg).sort((a, b) => b[1][0] - a[1][0]);
+    return `<div class="mastery-row"><div class="mastery-top"><b><span class="dot tone-${m.tone}"></span>${esc(m.name)}</b><span>${rows.length ? '種類ごとの正答率と平均時間' : 'まだ記録がありません'}</span></div>
+      ${rows.map(([k, a]) => `<div class="az-row"><span>${esc(m.types[k] || k)}</span><i class="az-bar"><i style="width:${a[1] / a[0] * 100}%"></i></i><b>${Math.round(a[1] / a[0] * 100)}%</b><small>${(a[2] / a[0] / 1000).toFixed(1)}秒</small></div>`).join('')}</div>`;
+  }).join('');
+  // 苦手
+  const srsMods = MD.mods.filter(m => m.kind === 'srs');
+  if (!weakTab || !MD.mod(weakTab)) weakTab = srsMods[0]?.id;
+  const wm = MD.mod(weakTab);
+  const wmode = wm.modes[0].id;
+  const weakItems = wm.modes.flatMap(md => wm.items().map(it => ({ it, md: md.id, k: wm.key(it, md.id) })))
+    .filter((x, i, arr) => arr.findIndex(y => y.k === x.k) === i)
+    .filter(x => statusK(x.k) === 'weak' || (P(x.k)?.l > 0 && P(x.k)?.b < MASTER_BOX))
+    .sort((a, b) => weakScoreK(b.k) - weakScoreK(a.k)).slice(0, 15);
+  // 履歴
+  const hist = S.ses.slice(0, 20).map(s => {
+    const m = MD.mod(s.mod); const d = new Date(s.at);
+    return `<div class="hist-item"><span class="lead tone-${m?.tone || 'sd'}"><span class="ms">${m?.icon || 'school'}</span></span>
+      <div class="txt"><b>${esc(modName(s.mod, s.mode))}${s.kind === 'daily' ? '' : s.kind === 'weak' ? '（苦手）' : '（自由）'}</b><span>${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}・${s.n}問・${Math.round(s.ms / 1000)}秒</span></div>
+      <span class="pct">${Math.round(s.ok / s.n * 100)}%</span></div>`;
+  }).join('');
+
+  $('#statsContent').innerHTML = `
+    <div class="stat-tiles">
+      <div class="stat-tile"><span class="ms">local_fire_department</span><b><span id="stStreak">0</span><small>日</small></b><span>連続（最長 ${si.best}日）</span></div>
+      <div class="stat-tile"><span class="ms">task_alt</span><b><span id="stN">0</span><small>問</small></b><span>これまでに解いた数</span></div>
+      <div class="stat-tile"><span class="ms">percent</span><b><span id="stAcc">0</span><small>%</small></b><span>全体の正答率</span></div>
+      <div class="stat-tile"><span class="ms">schedule</span><b>${time.v}<small>${time.u}</small></b><span>学習時間</span></div>
+    </div>
+    <div class="panel"><h3><span class="ms">calendar_month</span>学習カレンダー</h3><div class="heat">${heat}</div>
+      <div class="heat-legend">少<i style="background:var(--md-surface-container-highest)"></i><i class="l1" style="background:color-mix(in srgb,var(--md-primary) 30%,var(--md-surface-container-highest))"></i><i style="background:color-mix(in srgb,var(--md-primary) 55%,var(--md-surface-container-highest))"></i><i style="background:var(--md-primary)"></i>全部達成</div></div>
+    <div class="panel"><h3><span class="ms">bar_chart</span>最近14日</h3><div class="bars">${bars}</div>
+      <div class="legend"><span><i style="background:var(--md-primary)"></i>正解</span><span><i style="background:var(--md-secondary-container)"></i>不正解</span></div></div>
+    <div class="panel"><h3><span class="ms">donut_large</span>科目ごとの進み具合</h3>${subj}
+      <div class="legend"><span><i style="background:var(--md-primary)"></i>定着（7日以上あけて正解）</span><span><i style="background:var(--md-tertiary)"></i>学習中</span></div></div>
+    <div class="panel"><h3><span class="ms">heart_broken</span>苦手</h3>
+      <div class="chips scroll" id="weakTabs" style="padding-bottom:8px">${srsMods.map(m => `<button class="chip ripple" aria-pressed="${m.id === weakTab}" data-m="${m.id}"><span class="ms">check</span>${esc(m.short)}</button>`).join('')}</div>
+      ${weakItems.length ? `<div class="set-group">${weakItems.map(x => rowHTML(wm, x.it, x.k, wm.modes.length > 1 ? MD.modeOf(wm.id, x.md).name : '')).join('')}</div>
+      <button class="btn tonal ripple" id="btnWeak" style="width:100%;margin-top:12px"><span class="ms">replay</span>苦手を復習する</button>`
+      : `<div class="empty"><span class="ms">sentiment_satisfied</span>今のところ苦手はありません</div>`}</div>
+    <div class="panel"><h3><span class="ms">history</span>最近の学習</h3>${hist || '<div class="empty"><span class="ms">hourglass_empty</span>まだ記録がありません</div>'}</div>
+    <div style="height:16px"></div>`;
+  countUp($('#stStreak'), si.cur, 700); countUp($('#stN'), tt.n); countUp($('#stAcc'), tt.n ? Math.round(tt.ok / tt.n * 100) : 0);
+  $('#weakTabs').onclick = e => { const b = e.target.closest('.chip'); if (b) { weakTab = b.dataset.m; renderStats(); } };
+  $('#btnWeak')?.addEventListener('click', () => {
+    const byMode = {};
+    weakItems.forEach(x => (byMode[x.md] = byMode[x.md] || []).push({ key: x.k, item: x.it }));
+    const md = Object.keys(byMode).sort((a, b) => byMode[b].length - byMode[a].length)[0] || wmode;
+    startSession({ mod: wm.id, mode: md, kind: 'weak', queue: shuffle(byMode[md]) });
+  });
+  $('#statsContent').onclick = (e => { const r = e.target.closest('.term-row[data-mod]'); if (r) openSheet(r.dataset.mod, r.dataset.id); });
+}
+function rowHTML(m, it, key, extra = '') {
+  const st = statusK(key);
+  const cls = { new: '', learn: 'l', master: 'm', weak: 'w' }[st];
+  return `<button class="term-row ripple" data-mod="${m.id}" data-id="${esc(it.id)}"><span class="st ${cls}"></span><span class="txt"><b>${esc(m.label(it))}${extra ? ` <small class="mode-tag">${esc(extra)}</small>` : ''}</b><span>${esc(m.sub(it))}</span></span><span class="ms trail">chevron_right</span></button>`;
+}
+
+/* =========================================================
+   設定
+   ========================================================= */
+let authMode = 'in';
+function renderSettings() {
+  const sw = (id, on) => `<span class="switch" role="switch" aria-checked="${on}" id="${id}"></span>`;
+  const acct = Sync.user
+    ? `<div class="set-item"><span class="ms">account_circle</span><div class="txt"><b>${esc(Sync.user.email)}</b><span>${{ syncing: '同期中…', ok: '同期済み' + (S.sync.last ? `（${new Date(S.sync.last).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}）` : ''), error: '同期エラー：' + esc(Sync.err), offline: 'オフライン（つながったら同期します）' }[Sync.status] || ''}</span></div></div>
+       <button class="set-item ripple" id="btnSyncNow"><span class="ms">sync</span><div class="txt"><b>今すぐ同期</b><span>スマホとPCの記録をそろえる</span></div></button>
+       <button class="set-item ripple" id="btnLogout"><span class="ms">logout</span><div class="txt"><b>ログアウト</b><span>この端末の記録は残ります</span></div></button>`
+    : `<div class="set-item col">
+        <div class="seg-mini" id="authSeg"><button class="${authMode === 'in' ? 'on' : ''}" data-a="in">ログイン</button><button class="${authMode === 'up' ? 'on' : ''}" data-a="up">新しく登録</button></div>
+        <label class="tf"><span>メールアドレス</span><input type="email" id="auEmail" autocomplete="email" value="${esc(S.sync.email || '')}"></label>
+        <label class="tf"><span>パスワード${authMode === 'up' ? '（6文字以上）' : ''}</span><input type="password" id="auPass" autocomplete="${authMode === 'up' ? 'new-password' : 'current-password'}"></label>
+        <button class="btn filled ripple" id="btnAuth"><span class="ms">${authMode === 'up' ? 'person_add' : 'login'}</span>${authMode === 'up' ? '登録する' : 'ログイン'}</button>
+        <p class="hint" style="margin:0">ログインすると、記録がSupabaseに保存され、スマホとPCで同じ記録を使えます。記録は本人しか見られません。${Sync.status === 'offline' ? '<br>※今は通信できないため、ログインできません。' : ''}</p>
+      </div>`;
+  const tasks = S.set.tasks.map((t, i) => {
+    const m = MD.mod(t.mod); if (!m) return '';
+    const segF = (m.filters || []).filter(f => f.type === 'seg' && m.kind === 'gen');
+    return `<div class="set-item task-edit ${t.on ? '' : 'off'}" data-i="${i}">
+      <span class="lead tone-${m.tone}"><span class="ms">${MD.modeOf(t.mod, t.mode)?.icon || m.icon}</span></span>
+      <div class="txt"><b>${esc(modName(t.mod, t.mode))}</b>
+        <div class="mini-step"><button class="icon-btn tonal ripple" data-act="minus" aria-label="減らす"><span class="ms">remove</span></button><b>${t.n}</b><button class="icon-btn tonal ripple" data-act="plus" aria-label="増やす"><span class="ms">add</span></button><small>${m.unit}</small>
+        ${segF.map(f => `<select data-act="filt" data-f="${f.id}" aria-label="${esc(f.label)}">${f.opts.map(o => `<option value="${o.v}" ${(t.filt?.[f.id] ?? f.def) == o.v ? 'selected' : ''}>${esc(o.l)}</option>`).join('')}</select>`).join('')}</div></div>
+      <div class="task-side">${sw('tsw' + i, t.on)}<button class="icon-btn ripple" data-act="del" aria-label="削除"><span class="ms">delete</span></button></div>
+    </div>`;
+  }).join('');
+  $('#settingsContent').innerHTML = `
+    <h2 class="section-title">アカウント・同期</h2><div class="set-group">${acct}</div>
+    <h2 class="section-title">今日のメニュー</h2>
+    <p class="hint" style="margin:-4px 4px 8px">毎日やる科目と問題数。全部終えた日が「連続日数」になります。</p>
+    <div class="set-group" id="taskList">${tasks}
+      <button class="set-item ripple" id="btnAddTask"><span class="ms">add_circle</span><div class="txt"><b>メニューを追加</b><span>科目と形式を選ぶ</span></div></button></div>
+    <h2 class="section-title">見た目</h2>
+    <div class="set-group">
+      <div class="set-item col"><div class="txt"><b>テーマカラー</b></div><div class="swatches" id="swatches">${Object.entries(window.THEMES).map(([k, th]) => `<button class="swatch ${S.set.theme === k ? 'on' : ''}" data-k="${k}" aria-label="${k}"><i style="background:${th.light.primary}"></i><i style="background:${th.light['secondary-container']}"></i><i style="background:${th.light['tertiary-container']}"></i></button>`).join('')}</div></div>
+      <div class="set-item col"><div class="txt"><b>ダークモード</b></div><div class="segmented" id="segDark"></div></div>
+    </div>
+    <h2 class="section-title">学習</h2>
+    <div class="set-group">
+      <button class="set-item ripple" data-sw="speak"><span class="ms">record_voice_over</span><div class="txt"><b>英単語を自動で読み上げ</b><span>問題を出したときに発音を流す</span></div>${sw('swSpeak', S.set.speak)}</button>
+      <button class="set-item ripple" data-sw="haptics"><span class="ms">vibration</span><div class="txt"><b>振動</b><span>正解・不正解で端末を振動させる（Android）</span></div>${sw('swHap', S.set.haptics)}</button>
+    </div>
+    <h2 class="section-title">データ</h2>
+    <div class="set-group">
+      <button class="set-item ripple" id="btnExport"><span class="ms">download</span><div class="txt"><b>記録を書き出す</b><span>JSONファイルで保存</span></div></button>
+      <label class="set-item ripple" style="cursor:pointer"><span class="ms">upload</span><div class="txt"><b>記録を読み込む</b><span>書き出したJSONから戻す（前の「用語ドリル」の記録も可）</span></div><input type="file" id="fileImport" accept="application/json,.json" hidden></label>
+      <button class="set-item ripple danger" id="btnReset"><span class="ms">delete_forever</span><div class="txt"><b>この端末の記録を消す</b><span>ログイン中ならSupabaseの記録は残ります</span></div></button>
+    </div>
+    <p class="hint" style="text-align:center;margin:24px 0">毎日ドリル v${VERSION}・漢字 ${MD.mod('kanji').items().length}・英単語 ${MD.mod('eigo').items().length}・用語 ${MD.mod('yougo').items().length}</p>`;
+
+  if (Sync.user) {
+    $('#btnSyncNow').onclick = () => { buzz(6); Sync.run(true); };
+    $('#btnLogout').onclick = () => dialog({ icon: 'logout', title: 'ログアウトしますか？', body: 'この端末の記録は残ります。もう一度ログインすれば同期が再開します。', actions: [{ l: 'やめる' }, { l: 'ログアウト', primary: true, fn: () => Sync.signOut() }] });
+  } else {
+    $('#authSeg').onclick = e => { const b = e.target.closest('[data-a]'); if (b) { authMode = b.dataset.a; renderSettings(); } };
+    $('#btnAuth').onclick = async () => {
+      const email = $('#auEmail').value.trim(), pw = $('#auPass').value;
+      if (!email || !pw) { snack('メールアドレスとパスワードを入れてください'); return; }
+      const btn = $('#btnAuth'); btn.disabled = true;
+      try {
+        if (authMode === 'up') {
+          const r = await Sync.signUp(email, pw);
+          if (r === 'confirm') dialog({ icon: 'mark_email_unread', title: '確認メールを送りました', body: `${esc(email)} に届いたメールのリンクを押してから、「ログイン」してください。`, actions: [{ l: 'OK', primary: true, fn: () => { authMode = 'in'; renderSettings(); } }] });
+          else snack('登録してログインしました');
+        } else { await Sync.signIn(email, pw); snack('ログインしました。記録を同期します'); }
+      } catch (e) {
+        const msg = String(e.message || e);
+        snack(/Invalid login/i.test(msg) ? 'メールアドレスかパスワードが違います' : /not confirmed/i.test(msg) ? 'メールの確認がまだです。届いたメールのリンクを押してください' : /already registered/i.test(msg) ? 'このメールアドレスは登録済みです。ログインしてください' : 'エラー：' + msg);
+      } finally { if ($('#btnAuth')) $('#btnAuth').disabled = false; }
+    };
+  }
+  $('#taskList').onclick = e => {
+    const row = e.target.closest('.task-edit');
+    if (row) {
+      const t = S.set.tasks[+row.dataset.i];
+      const act = e.target.closest('[data-act]')?.dataset.act;
+      if (act === 'minus') { t.n = Math.max(1, t.n - (t.n > 20 ? 5 : 1)); }
+      else if (act === 'plus') { t.n = Math.min(200, t.n + (t.n >= 20 ? 5 : 1)); }
+      else if (act === 'del') { S.set.tasks.splice(+row.dataset.i, 1); }
+      else if (e.target.closest('.switch')) { t.on = !t.on; }
+      else return;
+      buzz(4); touchSettings(); renderSettings();
+    }
+    if (e.target.closest('#btnAddTask')) addTaskDialog();
+  };
+  $('#taskList').onchange = e => {
+    const s = e.target.closest('select[data-act="filt"]'); if (!s) return;
+    const t = S.set.tasks[+s.closest('.task-edit').dataset.i];
+    t.filt = { ...(t.filt || {}), [s.dataset.f]: +s.value }; touchSettings();
+  };
+  $('#swatches').onclick = e => { const b = e.target.closest('.swatch'); if (!b) return; buzz(6); S.set.theme = b.dataset.k; touchSettings(); applyTheme(); renderSettings(); };
+  segmented($('#segDark'), [{ v: 'system', l: '端末に合わせる' }, { v: 'light', l: 'ライト' }, { v: 'dark', l: 'ダーク' }], S.set.dark, v => { S.set.dark = v; touchSettings(); applyTheme(); renderSettings(); });
+  $$('[data-sw]').forEach(b => b.onclick = () => { const k = b.dataset.sw; S.set[k] = !S.set[k]; buzz(6); touchSettings(); renderSettings(); });
+  $('#btnExport').onclick = exportData;
+  $('#fileImport').onchange = importData;
+  $('#btnReset').onclick = () => dialog({
+    icon: 'delete_forever', title: 'この端末の記録を消しますか？', body: Sync.user ? 'この端末の記録を消して、Supabaseから取り込み直します。' : '学習記録がすべて消えます。元に戻せません。',
+    actions: [{ l: 'やめる' }, { l: '消す', primary: true, fn: () => { const set = S.set; const email = S.sync.email; S = structuredClone(DEFAULT); S.since = today(); S.set = set; S.sync.email = email; save(); Sync.run(true); snack('記録を消しました'); renderSettings(); } }],
+  });
+}
+function addTaskDialog() {
+  const opts = MD.mods.flatMap(m => m.modes.map(md => ({ mod: m.id, mode: md.id, l: modName(m.id, md.id), icon: md.icon, tone: m.tone })));
+  dialog({
+    icon: 'playlist_add', title: 'メニューを追加',
+    body: `<div class="pick-list">${opts.map((o, i) => `<button class="list-item ripple" data-i="${i}"><span class="lead tone-${o.tone}"><span class="ms">${o.icon}</span></span><span class="txt"><b>${esc(o.l)}</b></span></button>`).join('')}</div>`,
+    raw: true,
+    actions: [{ l: 'やめる' }],
+    onBody: el => el.onclick = e => {
+      const b = e.target.closest('[data-i]'); if (!b) return;
+      const o = opts[+b.dataset.i];
+      S.set.tasks.push({ id: o.mod + '-' + o.mode + '-' + uid().slice(-4), mod: o.mod, mode: o.mode, n: 10, on: true });
+      touchSettings(); closeDialog(); renderSettings();
+    },
+  });
+}
+function exportData() {
+  const blob = new Blob([JSON.stringify({ app: 'mainichi-drill', v: 1, at: new Date().toISOString(), p: S.p, ses: S.ses, set: S.set, since: S.since })], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `mainichi-drill-${today()}.json`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+async function importData(e) {
+  const f = e.target.files[0]; if (!f) return;
+  try {
+    let d = JSON.parse(await f.text());
+    // 前の「用語ドリル」の書き出しファイルも読み込める
+    if (d.app === 'yougo-drill' || (d.data && d.data.cards)) {
+      const o = d.data || d; const p = {}, ses = [];
+      for (const name in o.cards || {}) { const c = o.cards[name]; if (c && c.s) p['yougo:' + name] = { b: c.b || 0, due: c.due || null, s: c.s, c: c.c || 0, l: c.l || 0, last: c.last || 0, u: c.last || Date.now() }; }
+      for (const day in o.days || {}) { const x = o.days[day]; if (x && x.n) ses.push({ id: 'yougo-old-' + day, day, at: parseD(day).getTime() + 43200000, mod: 'yougo', mode: 'flash', kind: 'free', n: x.n, ok: x.ok || 0, ms: x.ms || 0, nw: x.nw || 0, miss: [] }); }
+      const first = Object.keys(o.days || {}).sort()[0];
+      d = { app: 'mainichi-drill', p, ses, since: first };
+    }
+    if (d.app !== 'mainichi-drill') throw new Error('形式が違います');
+    for (const k in d.p) { if (!S.p[k] || (d.p[k].u || 0) > (S.p[k].u || 0)) { S.p[k] = d.p[k]; S.sync.dirtyP[k] = 1; } }
+    const have = new Set(S.ses.map(s => s.id));
+    for (const s of d.ses) if (!have.has(s.id)) { S.ses.push(s); S.sync.dirtyS[s.id] = 1; }
+    S.ses.sort((a, b) => b.at - a.at);
+    if (d.since && d.since < S.since) S.since = d.since;
+    save(); Sync.soon(300); snack('記録を読み込みました'); renderSettings();
+  } catch (err) { snack('読み込めませんでした：' + err.message); }
+  e.target.value = '';
+}
+
+/* =========================================================
+   ダイアログ・シート・検索
+   ========================================================= */
+let dialogOpen = false;
+function dialog({ icon, title, body, actions, raw, onBody }) {
+  const d = $('#dialog');
+  d.innerHTML = `${icon ? `<span class="ms d-icon">${icon}</span>` : ''}<h2>${esc(title)}</h2><div class="d-body">${raw ? body : `<p>${body}</p>`}</div>
+    <div class="d-acts">${actions.map((a, i) => `<button class="btn ${a.primary ? 'filled' : 'text'} ripple" data-i="${i}">${esc(a.l)}</button>`).join('')}</div>`;
+  $('#dialogScrim').classList.add('open'); dialogOpen = true;
+  onBody && onBody($('.d-body', d));
+  d.querySelector('.d-acts').onclick = e => { const b = e.target.closest('[data-i]'); if (!b) return; const a = actions[+b.dataset.i]; closeDialog(); a.fn && a.fn(); };
+}
+function closeDialog() { $('#dialogScrim').classList.remove('open'); dialogOpen = false; }
+$('#dialogScrim').addEventListener('click', e => { if (e.target.id === 'dialogScrim') closeDialog(); });
+
+function openSheet(mid, id) {
+  const m = MD.mod(mid), it = m?.get?.(id); if (!it) return;
+  const stats = m.modes.map(md => ({ md, k: m.key(it, md.id) })).filter((x, i, a) => a.findIndex(y => y.k === x.k) === i).map(({ md, k }) => {
+    const s = P(k); const lbl = { new: '未学習', learn: '学習中', master: '定着', weak: '苦手' }[statusK(k)];
+    return `<span class="badge ${statusK(k) === 'master' ? 'ok' : statusK(k) === 'weak' ? 'err' : ''}">${m.modes.length > 1 ? esc(md.name) + '：' : ''}${lbl}${s?.s ? `・${s.c}/${s.s}正解${s.due ? `・次 ${s.due.slice(5).replace('-', '/')}` : ''}` : ''}</span>`;
+  }).join('');
+  $('#sheetBody').innerHTML = `${m.detail(it)}<div class="sheet-stat">${stats}</div>`;
+  $('#sheetScrim').classList.add('open');
+  pushLayer('sheet', () => $('#sheetScrim').classList.remove('open'));
+}
+$('#sheetScrim').addEventListener('click', e => { if (e.target.id === 'sheetScrim') closeLayers(1); });
+(() => { // シートを下に引いて閉じる
+  let y0 = null, dy = 0; const sh = $('#sheet');
+  $('#sheetHandle').addEventListener('pointerdown', e => { y0 = e.clientY; dy = 0; sh.classList.add('dragging'); $('#sheetHandle').setPointerCapture(e.pointerId); });
+  $('#sheetHandle').addEventListener('pointermove', e => { if (y0 === null) return; dy = Math.max(0, e.clientY - y0); sh.style.transform = `translateY(${dy}px)`; });
+  const end = () => { if (y0 === null) return; y0 = null; sh.classList.remove('dragging'); sh.style.transform = ''; if (dy > 100) closeLayers(1); };
+  $('#sheetHandle').addEventListener('pointerup', end); $('#sheetHandle').addEventListener('pointercancel', end);
+})();
+
+let libFilter = 'all', libTimer;
+function openLibrary() {
+  openLayer('library'); pushLayer('library', () => hideLayer('library'));
+  renderLibFilters(); renderLibrary(); setTimeout(() => $('#libQuery').focus(), 300);
+}
+$('#btnHomeSearch').onclick = openLibrary;
+$('#btnLibBack').onclick = () => closeLayers(1);
+$('#btnLibClear').onclick = () => { $('#libQuery').value = ''; renderLibrary(); $('#libQuery').focus(); };
+$('#libQuery').oninput = () => { clearTimeout(libTimer); libTimer = setTimeout(renderLibrary, 120); };
+function renderLibFilters() {
+  const f = [{ v: 'all', l: 'すべて' }, ...MD.mods.filter(m => m.kind === 'srs').map(m => ({ v: m.id, l: m.short })), { v: 'weak', l: '苦手' }, { v: 'due', l: '復習期限' }];
+  $('#libFilters').innerHTML = f.map(x => `<button class="chip ripple" aria-pressed="${libFilter === x.v}" data-v="${x.v}"><span class="ms">check</span>${esc(x.l)}</button>`).join('');
+  $('#libFilters').onclick = e => { const b = e.target.closest('.chip'); if (b) { libFilter = b.dataset.v; renderLibFilters(); renderLibrary(); } };
+}
+function renderLibrary() {
+  const q = $('#libQuery').value.trim().toLowerCase();
+  let html = '', total = 0;
+  for (const m of MD.mods.filter(m => m.kind === 'srs')) {
+    if (libFilter !== 'all' && libFilter !== 'weak' && libFilter !== 'due' && libFilter !== m.id) continue;
+    let items = m.items();
+    if (q) items = items.filter(it => m.search(it, q));
+    const k0 = it => m.key(it, m.modes[0].id);
+    const keysOf = it => m.modes.map(md => m.key(it, md.id));
+    if (libFilter === 'weak') items = items.filter(it => keysOf(it).some(k => statusK(k) === 'weak'));
+    if (libFilter === 'due') items = items.filter(it => keysOf(it).some(k => dueK(k)));
+    if (!items.length) continue;
+    total += items.length;
+    const shown = items.slice(0, 150);
+    html += `<div class="lib-group"><h3>${esc(m.name)}（${items.length}）</h3><div class="set-group">${shown.map(it => rowHTML(m, it, k0(it))).join('')}</div>${items.length > 150 ? `<p class="lib-count">ほか ${items.length - 150}件（検索で絞り込めます）</p>` : ''}</div>`;
+  }
+  $('#libList').innerHTML = total ? html : '<div class="empty"><span class="ms">search_off</span>見つかりませんでした</div>';
+}
+$('#libList').addEventListener('click', e => { const r = e.target.closest('.term-row[data-mod]'); if (r) openSheet(r.dataset.mod, r.dataset.id); });
+
+/* =========================================================
+   起動
+   ========================================================= */
+applyTheme();
+document.fonts?.load('24px "Material Symbols Rounded"').then(() => document.documentElement.classList.add('icons-ok')).catch(() => document.documentElement.classList.add('icons-ok'));
+setTimeout(() => document.documentElement.classList.add('icons-ok'), 2500);
+go('home', true);
+Sync.init();
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  const hadCtl = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').catch(() => { /* なし */ });
+  let reloaded = false;
+  // 新しい版が入ったら、出題中でなければ読み込み直す
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtl && !reloaded && !SES) { reloaded = true; location.reload(); } });
+}
+// 日付が変わったらホームを描き直す
+let lastDay = today();
+setInterval(() => { if (today() !== lastDay) { lastDay = today(); if (!$('.layer.open')) renderCurrentTab(); } }, 60000);
+// ホーム画面のショートカット
+if (new URLSearchParams(location.search).get('start') === 'daily') { const t = nextOpenTask(); if (t) setTimeout(() => startTask(t), 300); }

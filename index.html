@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>毎日ドリル</title>
+<meta name="description" content="漢字・英単語・暗算・資格用語を、毎日まとめて練習して記録・復習するアプリ">
+<meta name="theme-color" content="#f9f9ff" id="metaTheme">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="毎日ドリル">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&family=Noto+Serif+JP:wght@500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,300..500,0..1,0&display=block" rel="stylesheet">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="drill.css">
+</head>
+<body>
+<div id="app">
+
+  <main id="main">
+    <!-- ホーム -->
+    <section class="screen" id="home" data-tab="home">
+      <header class="topbar large">
+        <div class="topbar-row">
+          <span class="sync-pill" id="syncPill"></span>
+          <span class="topbar-spacer"></span>
+          <button class="icon-btn ripple" id="btnHomeSearch" aria-label="探す"><span class="ms">search</span></button>
+        </div>
+        <p class="greet" id="greet">こんにちは</p>
+        <h1 class="headline" id="todayLabel">今日のメニュー</h1>
+      </header>
+      <div class="content" id="homeContent"></div>
+    </section>
+
+    <!-- 学習（自由に出題） -->
+    <section class="screen" id="study" data-tab="study">
+      <header class="topbar large">
+        <div class="topbar-row"><span class="topbar-spacer"></span></div>
+        <h1 class="headline">自由に学習</h1>
+        <p class="greet">科目・形式・問題数を選んで出題します</p>
+      </header>
+      <div class="content" id="studyContent"></div>
+      <button class="fab extended ripple" id="fabStart"><span class="ms">play_arrow</span><span class="fab-label" id="fabLabel">開始</span></button>
+    </section>
+
+    <!-- 記録 -->
+    <section class="screen" id="stats" data-tab="stats">
+      <header class="topbar large">
+        <div class="topbar-row"><span class="topbar-spacer"></span></div>
+        <h1 class="headline">学習の記録</h1>
+        <p class="greet" id="statsSince"></p>
+      </header>
+      <div class="content" id="statsContent"></div>
+    </section>
+
+    <!-- 設定 -->
+    <section class="screen" id="settings" data-tab="settings">
+      <header class="topbar large">
+        <div class="topbar-row"><span class="topbar-spacer"></span></div>
+        <h1 class="headline">設定</h1>
+      </header>
+      <div class="content" id="settingsContent"></div>
+    </section>
+  </main>
+
+  <nav class="navbar" id="navbar" aria-label="メイン">
+    <button class="nav-item active" data-go="home"><span class="nav-ind"><span class="ms">today</span></span><span class="nav-label">今日</span></button>
+    <button class="nav-item" data-go="study"><span class="nav-ind"><span class="ms">school</span></span><span class="nav-label">学習</span></button>
+    <button class="nav-item" data-go="stats"><span class="nav-ind"><span class="ms">insights</span></span><span class="nav-label">記録</span></button>
+    <button class="nav-item" data-go="settings"><span class="nav-ind"><span class="ms">settings</span></span><span class="nav-label">設定</span></button>
+  </nav>
+
+  <!-- 出題画面 -->
+  <section class="layer" id="session" aria-hidden="true">
+    <header class="sess-top">
+      <button class="icon-btn ripple" id="btnQuit" aria-label="中断"><span class="ms">close</span></button>
+      <div class="sess-progress"><div class="lin"><div class="lin-bar" id="sessBar"></div></div></div>
+      <span class="sess-count" id="sessCount">1 / 10</span>
+    </header>
+    <div class="sess-phase" id="sessPhase"></div>
+    <div class="stage" id="stage">
+      <div class="flip" id="flip">
+        <div class="flip-inner" id="flipInner">
+          <div class="face front card elevated" id="faceFront"></div>
+          <div class="face back card elevated" id="faceBack"></div>
+        </div>
+      </div>
+      <div class="quiz" id="quiz"></div>
+    </div>
+    <footer class="sess-actions" id="sessActions"></footer>
+  </section>
+
+  <!-- 結果画面 -->
+  <section class="layer" id="result" aria-hidden="true">
+    <div class="result-wrap" id="resultWrap"></div>
+  </section>
+
+  <!-- 探す -->
+  <section class="layer" id="library" aria-hidden="true">
+    <header class="search-top">
+      <div class="searchbar">
+        <button class="icon-btn ripple" id="btnLibBack" aria-label="戻る"><span class="ms">arrow_back</span></button>
+        <input type="search" id="libQuery" placeholder="漢字・英単語・用語を検索" autocomplete="off">
+        <button class="icon-btn ripple" id="btnLibClear" aria-label="クリア"><span class="ms">close</span></button>
+      </div>
+      <div class="chips scroll" id="libFilters"></div>
+    </header>
+    <div class="lib-list" id="libList"></div>
+  </section>
+
+  <div class="scrim" id="sheetScrim">
+    <div class="sheet" id="sheet" role="dialog" aria-modal="true">
+      <div class="sheet-handle" id="sheetHandle"><span></span></div>
+      <div class="sheet-body" id="sheetBody"></div>
+    </div>
+  </div>
+
+  <div class="scrim center" id="dialogScrim">
+    <div class="dialog" id="dialog" role="alertdialog" aria-modal="true"></div>
+  </div>
+
+  <div class="snackbar" id="snackbar" role="status"></div>
+  <canvas id="confetti" aria-hidden="true"></canvas>
+</div>
+
+<script src="config.js"></script>
+<script src="themes.js"></script>
+<script src="data/yougo.js"></script>
+<script src="data/kanji.js"></script>
+<script src="data/eigo.js"></script>
+<script src="core.js"></script>
+<script src="modules/yougo.js"></script>
+<script src="modules/kanji.js"></script>
+<script src="modules/eigo.js"></script>
+<script src="modules/anzan.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
