@@ -2,7 +2,7 @@
    毎日ドリル — 画面と出題
    ========================================================= */
 'use strict';
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 
 /* ---------------- 見た目 ---------------- */
 const mqDark = matchMedia('(prefers-color-scheme: dark)');
@@ -174,17 +174,20 @@ function renderHome() {
       <p class="hero-title">${allOk ? '今日はぜんぶ完了！' : tasks.length ? `あと ${left.length}メニュー` : 'メニューが空です'}</p>
       <p class="hero-sub">${allOk ? 'おかわりや苦手の復習もできます' : left.length ? `次は ${esc(modName(left[0].t.mod, left[0].t.mode))}` : '設定でメニューを追加'}</p>
       <p class="hero-pts"><span class="ms">bolt</span>今日 ${xpToday()}pt</p>
-      ${tasks.length ? `<button class="btn filled ripple" id="btnNextTask"><span class="ms">${allOk ? 'replay' : 'play_arrow'}</span>${allOk ? 'もう1セット' : doneN ? '続ける' : '始める'}</button>` : ''}
+      ${tasks.length ? `<div class="hero-btns"><button class="btn filled ripple" id="btnNextTask"><span class="ms">${allOk ? 'replay' : 'play_arrow'}</span>${allOk ? 'もう1セット' : doneN ? '続ける' : '始める'}</button><button class="btn quick ripple" id="btnQuick"><span class="ms">timer</span>3分モード</button></div>` : ''}
     </div>
   </article>
   <article class="card outlined streak">
     <div class="streak-head">
       <span class="ms fire ${si.cur ? 'lit' : ''}">local_fire_department</span>
       <div><p class="streak-num"><span id="streakNum">0</span><small>日連続</small></p>
-      <p class="streak-sub">${si.todayDone ? '今日も達成！この調子' : si.cur ? '今日のメニューを終えると記録が伸びます' : 'メニューを全部終えた日が記録になります'}</p></div>
+      <p class="streak-sub">${si.todayDone ? '今日も達成！この調子' : si.cur ? 'メニューを全部終えるか、3分モードで記録が伸びます' : 'メニューを全部終えた日か、3分モードの日が記録になります'}</p></div>
+      <span class="charm ${si.charmLeft ? '' : 'used'}" title="週に1回、1日休んでも連続記録が切れません"><span class="ms">shield</span>お守り${si.charmLeft ? '1' : '0'}</span>
     </div>
-    <div class="week">${weekDots()}</div>
+    <div class="week">${weekDots(si)}</div>
   </article>
+  ${questCardHTML()}
+  ${S.ses.some(s => s.day === today()) ? `<button class="card diary ripple" id="btnDiary"><span class="ms">edit_note</span><div class="txt"><b>Obsidianの日記に記録${S.diaryAt?.[today()] ? '（送信済み）' : ''}</b><span>今日の成績と、思考・読書で書いた答えを日記に残す</span></div><span class="ms">chevron_right</span></button>` : ''}
   <h2 class="section-title">今日のメニュー</h2>
   <div class="tasks">${infos.map((x, i) => `
     <button class="task ripple ${x.ok ? 'ok' : ''}" data-task="${esc(x.t.id)}" style="animation-delay:${i * 50}ms">
@@ -206,6 +209,8 @@ function renderHome() {
   });
   $('#btnNextTask')?.addEventListener('click', () => { buzz(8); const x = left[0] || infos[0]; startTask(x.t); });
   $('#btnResume')?.addEventListener('click', resumeSession);
+  $('#btnQuick')?.addEventListener('click', () => { buzz(8); startQuick(); });
+  $('#btnDiary')?.addEventListener('click', sendDiary);
   $('#btnTipClose')?.addEventListener('click', () => { S.hideLoginTip = true; save(); renderHome(); });
   $$('#homeContent .task').forEach(b => b.onclick = () => { buzz(6); startTask(taskById(b.dataset.task)); });
   $$('#homeContent .subj').forEach(b => b.onclick = () => { S.study.mod = b.dataset.mod; S.study.mode = MD.mod(b.dataset.mod).modes[0].id; S.study.filt = {}; save(); go('study'); });
@@ -216,18 +221,18 @@ function subjTile(m, i) {
     const items = m.items();
     const keys = items.map(it => m.key(it, m.modes[0].id));
     const mast = keys.filter(k => statusK(k) === 'master').length, seenN = keys.filter(seenK).length;
-    line = `<i class="mini-stack"><i class="m" style="width:${mast / items.length * 100}%"></i><i class="l" style="width:${(seenN - mast) / items.length * 100}%"></i></i><small>${seenN}/${items.length}${m.unit} 学習・定着 ${mast}</small>`;
+    line = `<i class="mini-stack"><i class="m" style="width:${mast / (items.length || 1) * 100}%"></i><i class="l" style="width:${(seenN - mast) / (items.length || 1) * 100}%"></i></i><small>${seenN}/${items.length}${m.unit} 学習・定着 ${mast}</small>`;
   } else {
     let n = 0, ok = 0; for (const s of S.ses) if (s.mod === m.id) { n += s.n; ok += s.ok; }
     line = `<small>${n ? `これまで ${n}問・正答率 ${Math.round(ok / n * 100)}％` : '問題は無限に自動で出ます'}</small>`;
   }
   return `<button class="subj ripple tone-${m.tone}" data-mod="${m.id}" style="animation-delay:${i * 60}ms"><span class="ms">${m.icon}</span><b>${esc(m.name)}</b>${line}</button>`;
 }
-function weekDots() {
+function weekDots(si = streakInfo()) {
   const t = today(); let h = '';
   for (let i = 6; i >= 0; i--) {
-    const d = addDays(t, -i), st = dayStat(d), met = goalMetOn(d);
-    h += `<div class="wd ${met ? 'done' : st.part ? 'part' : ''} ${i === 0 ? 'today' : ''}"><i>${met ? '<span class="ms">check</span>' : st.part ? '<span class="ms">more_horiz</span>' : ''}</i>${WD[parseD(d).getDay()]}</div>`;
+    const d = addDays(t, -i), st = dayStat(d), met = dayDone(d), fz = si.frozen.includes(d);
+    h += `<div class="wd ${met ? 'done' : fz ? 'frozen' : st.part ? 'part' : ''} ${i === 0 ? 'today' : ''}"><i>${met ? `<span class="ms">${goalMetOn(d) ? 'check' : 'timer'}</span>` : fz ? '<span class="ms">shield</span>' : st.part ? '<span class="ms">more_horiz</span>' : ''}</i>${WD[parseD(d).getDay()]}</div>`;
   }
   return h;
 }
@@ -350,11 +355,15 @@ function startStudy() {
    出題
    ========================================================= */
 let SES = null, shownAt = 0, flipped = false, answered = false, curQ = null;
-function startSession({ mod, mode, kind, task, queue, filt, label }) {
-  const m = MD.mod(mod);
+function startSession({ mod, mode, kind, task, queue, filt, label, mix }) {
   SES = {
-    id: uid(), mod, mode, kind, task: task || null, label: label || '', filt: filt || {},
-    queue: queue.map(e => m.kind === 'srs' ? { key: e.key, id: e.item.id } : { key: e.key, item: e.item, review: !!e.review }),
+    id: uid(), mod, mode, kind, task: task || null, label: label || '', filt: filt || {}, mix: !!mix,
+    queue: queue.map(e => {
+      const mm = MD.mod(e.mod || mod);
+      const o = mm.kind === 'srs' ? { key: e.key, id: e.item.id } : { key: e.key, item: e.item, review: !!e.review };
+      if (e.mod) { o.mod = e.mod; o.mode = e.mode; }
+      return o;
+    }),
     idx: 0, phase: 'main', retry: [], first: {}, ms: 0, nw: 0, ty: {}, qc: {}, started: Date.now(), pts: 0, combo: 0, best: 0,
   };
   S.active = SES; save();
@@ -381,6 +390,7 @@ function itemOf(e) { const m = MD.mod(SES.mod); return m.kind === 'srs' ? m.get(
 function showQ() {
   const e = curE();
   if (!e) return finishSession();
+  if (SES.mix) { SES.mod = e.mod; SES.mode = e.mode; }
   const m = MD.mod(SES.mod), it = itemOf(e);
   if (!it) { SES.idx++; return showQ(); }
   flipped = false; answered = false; shownAt = Date.now();
@@ -396,7 +406,7 @@ function showQ() {
     : e.review ? '<span class="badge err"><span class="ms">history</span>前に間違えた問題</span>'
     : m.kind === 'srs' && !(st && st.s) ? '<span class="badge new"><span class="ms">fiber_new</span>はじめて</span>'
     : m.kind === 'srs' && dueK(e.key) ? '<span class="badge"><span class="ms">history</span>復習</span>' : '';
-  $('#sessPhase').innerHTML = `<span class="badge">${esc(SES.kind === 'daily' ? '今日のメニュー' : SES.kind === 'weak' ? '苦手の復習' : '自由に学習')}・${esc(modName(SES.mod, SES.mode))}</span>${tag}`;
+  $('#sessPhase').innerHTML = `<span class="badge">${esc(SES.kind === 'quick' ? '3分モード' : SES.kind === 'daily' ? '今日のメニュー' : SES.kind === 'weak' ? '苦手の復習' : '自由に学習')}・${esc(modName(SES.mod, SES.mode))}</span>${tag}`;
   stopTimer();
   ({ flash: renderFlash, choice: renderChoice, write: renderWrite, number: renderNumber, fermi: renderFermi, think: renderThink })[curQ.type](curQ);
   if (curQ.speakFront && S.set.speak) setTimeout(() => window.mdSpeak?.(curQ.speakFront), 250);
@@ -603,47 +613,153 @@ function noteThink(text) {
 }
 const thinkGrade = () => gradeButtons('お手本と離れていた', '半分くらい', 'お手本に近い', ['もう一度', 'まあまあ', 'できた']);
 
+/* フェルミ推定：①要素と記号を選んで式を組み立てる → ②数字を入れる → ③答え合わせ */
 let fm = null;
+const FM_OPS = ['+', '−', '×', '÷'];
+function fmCatOf(name) {
+  if (/割合|率|具合|シェア/.test(name)) return '割合';
+  if (/単価|円|売上|値段|料金|支出/.test(name)) return 'お金';
+  if (/面積|延長|km|間隔/.test(name)) return '広さ・長さ';
+  if (/倍/.test(name)) return '比べる';
+  if (/時間|日数|寿命|年数|1か月の日|1週間の日/.test(name)) return '時間';
+  if (/回数|回転|間隔|給油する|受け取る|買う本数|飲む|行く|買う/.test(name)) return '回数・頻度';
+  if (/客数|来店|さばく|配る|売る|処理|患者|会計|作る|給油/.test(name)) return '1つあたりの量';
+  if (/店|校|台|駅|レジ|市区町村|大学|席/.test(name)) return '店・場所・設備';
+  return '人・世帯';
+}
+// 要素の一覧（共通の要素＋この問題のお手本の要素）。お手本の数字は答え合わせまで見せない
+function fmPalette(x) {
+  const P = {};
+  for (const [c, list] of Object.entries(window.SHIKOU.parts)) P[c] = list.map(s => { const [n, u] = s.split('|'); return { n, u: u || '' }; });
+  for (const s of x.splits) for (const f of s.f) {
+    const c = fmCatOf(f[0]);
+    if (!Object.values(P).some(l => l.some(e => e.n === f[0]))) (P[c] || (P[c] = [])).push({ n: f[0], u: f[2] || '' });
+  }
+  for (const c in P) P[c] = shuffle(P[c]);
+  return P;
+}
+function fmModelVal(x, name) { for (const s of x.splits) for (const f of s.f) if (f[0] === name) return { v: f[1], u: f[2] || '' }; return null; }
+
 function renderFermi(q) {
   hideStages('quiz');
   const x = q.item;
-  fm = { split: null, vals: [], own: false };
+  fm = { toks: [], vals: [], step: 1, pal: fmPalette(x), cat: null, find: '' };
+  fm.cat = Object.keys(fm.pal)[0];
   const qz = $('#quiz'); qz.scrollTop = 0;
-  const fx = s => s.f.map((f, i) => `${i ? `<i>${f[3] ? '÷' : '×'}</i>` : ''}${esc(f[0])}`).join('');
-  qz.innerHTML = `<div class="prompt"><div class="q-meta">${q.badges}</div><p class="q-desc" style="text-align:left">${esc(x.q)}</p>
-      <p class="hint">分け方を1つ選んで、それぞれの数字を入れよう（「1.2億」「3万」「60%」でもOK）</p></div>
-    <div class="fm-splits" id="fmSplits">${x.splits.map((s, i) => `<button class="fm-split ripple" data-i="${i}"><b>${esc(s.n)}</b><span>${fx(s)}</span></button>`).join('')}
-      <button class="fm-split own ripple" data-i="own"><b>自分で分ける</b><span>自分で式を考えて、答えだけ入れる</span></button></div>
-    <div id="fmWork"></div><div id="explain"></div>`;
-  $('#fmSplits').onclick = e => { const b = e.target.closest('.fm-split'); if (b && !flipped) pickSplit(b.dataset.i); };
+  qz.innerHTML = `<div class="prompt"><div class="q-meta">${q.badges}</div><p class="q-desc" style="text-align:left">${esc(x.q)}</p></div>
+    <div id="fmBody"></div><div id="explain"></div>`;
+  fmStep1();
+}
+/* ① 式を組み立てる */
+function fmValid(toks) {
+  if (!toks.length) return '要素を選んで式を作ろう';
+  let depth = 0, prev = null;
+  for (const t of toks) {
+    const kind = t.t === 'el' ? 'v' : t.v === '(' ? 'o' : t.v === ')' ? 'c' : 'op';
+    if (kind === 'v' && (prev === 'v' || prev === 'c')) return '要素と要素のあいだに記号（×や÷）を入れよう';
+    if (kind === 'op' && (prev === null || prev === 'op' || prev === 'o')) return '記号の前には要素が必要です';
+    if (kind === 'o' && (prev === 'v' || prev === 'c')) return '（ の前に記号を入れよう';
+    if (kind === 'c') { if (prev === 'op' || prev === 'o' || prev === null) return '） の前には要素が必要です'; depth--; if (depth < 0) return '） が多すぎます'; }
+    if (kind === 'o') depth++;
+    prev = kind;
+  }
+  if (prev === 'op' || prev === 'o') return '式の最後が記号で終わっています';
+  if (depth > 0) return '） を閉じよう';
+  return '';
+}
+function fmTokHTML(t, i, withVal) {
+  if (t.t !== 'el') return `<span class="fm-tok op" data-i="${i}">${esc(t.v)}</span>`;
+  const v = withVal ? fm.vals[i] : null;
+  return `<span class="fm-tok el" data-i="${i}">${esc(t.n)}${withVal ? `<b>${isFinite(v) ? fmtBig(v) + esc(t.u) : '?'}</b>` : ''}</span>`;
+}
+function fmStep1() {
+  fm.step = 1;
+  const cats = Object.keys(fm.pal);
+  $('#fmBody').innerHTML = `
+    <p class="fm-step"><b>1</b>要素と記号を選んで、式を組み立てよう</p>
+    <div class="fm-formula" id="fmFormula"></div>
+    <div class="fm-ops">${[...FM_OPS, '(', ')'].map(o => `<button class="key op ripple" data-op="${o}">${o}</button>`).join('')}
+      <button class="key fn ripple" data-act="bs" aria-label="1つ消す"><span class="ms">backspace</span></button></div>
+    <p class="fm-err" id="fmErr"></p>
+    <div class="fm-find"><span class="ms">search</span><input id="fmFind" placeholder="要素をさがす（例：割合、客数）"></div>
+    <div class="fm-cats" id="fmCats">${cats.map(c => `<button class="chip" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+    <div class="fm-pal" id="fmPal"></div>
+    <div class="fm-own"><input id="fmOwnN" placeholder="自分で要素を作る（例：1回で買う本数）"><input id="fmOwnU" placeholder="単位" style="width:64px"><button class="btn tonal small ripple" id="fmOwnAdd">足す</button></div>`;
+  $('#sessActions').innerHTML = `<button class="btn filled big ripple" id="btnFmNext" disabled><span class="ms">edit</span>この式で数字を入れる</button>`;
+  $('#btnFmNext').onclick = () => { if (!fmValid(fm.toks)) fmStep2(); };
+  $('#fmBody').onclick = e => {
+    const el = e.target.closest('.fm-el'), op = e.target.closest('[data-op]'), cat = e.target.closest('[data-cat]'), tok = e.target.closest('.fm-tok'), act = e.target.closest('[data-act]');
+    if (el) fmPush({ t: 'el', n: el.dataset.n, u: el.dataset.u });
+    else if (op) fmPush({ t: 'op', v: op.dataset.op });
+    else if (cat) { fm.cat = cat.dataset.cat; fm.find = ''; $('#fmFind').value = ''; fmPal(); }
+    else if (tok && fm.step === 1) { fm.toks.splice(+tok.dataset.i, 1); buzz(4); fmFormula(); }
+    else if (act) { fm.toks.pop(); buzz(4); fmFormula(); }
+    else if (e.target.closest('#fmOwnAdd')) {
+      const n = $('#fmOwnN').value.trim(); if (!n) return;
+      const u = $('#fmOwnU').value.trim();
+      (fm.pal['自分で作った'] || (fm.pal['自分で作った'] = [])).push({ n, u });
+      $('#fmOwnN').value = ''; $('#fmOwnU').value = '';
+      if (!$('#fmCats [data-cat="自分で作った"]')) $('#fmCats').insertAdjacentHTML('beforeend', '<button class="chip" data-cat="自分で作った">自分で作った</button>');
+      fmPush({ t: 'el', n, u });
+    }
+  };
+  $('#fmFind').oninput = e => { fm.find = e.target.value; fmPal(); };
+  fmFormula(); fmPal();
+}
+function fmFormula() {
+  const err = fmValid(fm.toks);
+  const f = $('#fmFormula');
+  f.classList.toggle('empty', !fm.toks.length); f.classList.remove('shake');
+  f.innerHTML = fm.toks.length ? fm.toks.map((t, i) => fmTokHTML(t, i)).join('') : '<span class="ph">ここに式ができます（タップした要素は消せます）</span>';
+  $('#fmErr').textContent = fm.toks.length ? err : '';
+  $('#btnFmNext').disabled = !!err;
+}
+function fmPal() {
+  const q = fm.find.trim();
+  const list = q ? Object.values(fm.pal).flat().filter(e => e.n.includes(q)) : fm.pal[fm.cat] || [];
+  $$('#fmCats .chip').forEach(c => c.classList.toggle('on', !q && c.dataset.cat === fm.cat));
+  $('#fmPal').innerHTML = list.map(e => `<button class="fm-el ripple" data-n="${esc(e.n)}" data-u="${esc(e.u)}">${esc(e.n)}${e.u ? `<small>${esc(e.u)}</small>` : ''}</button>`).join('') || '<p class="hint">見つかりません。下の「自分で作る」で足せます</p>';
+}
+function fmPush(t) {
+  const last = fm.toks[fm.toks.length - 1];
+  // 要素のあとに要素を選んだら止める（記号を考えてもらうため）
+  if (t.t === 'el' && last && (last.t === 'el' || last.v === ')')) {
+    snack('先に記号（× ÷ ＋ −）を選んでね');
+    const f = $('#fmFormula'); f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); return;
+  }
+  fm.toks.push(t); buzz(4);
+  fmFormula();
+  const f = $('#fmFormula'); f.scrollLeft = f.scrollWidth;
+}
+/* ② 数字を入れる */
+function fmExpr(vals) {
+  return fm.toks.map((t, i) => t.t === 'el' ? `(${vals[i]})` : t.v).join('');
+}
+function fmResult() { try { if (fm.toks.some((t, i) => t.t === 'el' && !isFinite(fm.vals[i]))) return NaN; return calcEval(fmExpr(fm.vals)); } catch (e) { return NaN; } }
+function fmStep2() {
+  fm.step = 2;
+  if (fm.vals.length !== fm.toks.length) fm.vals = fm.toks.map((t, i) => fm.vals[i]);
+  $('#fmBody').innerHTML = `
+    <p class="fm-step"><b>2</b>それぞれの数字を入れよう（「1.2億」「3万」「60%」でもOK）</p>
+    <div class="fm-formula" id="fmFormula">${fm.toks.map((t, i) => fmTokHTML(t, i, true)).join('')}</div>
+    <div class="fm-work">${fm.toks.map((t, i) => t.t !== 'el' ? '' : `
+      <label class="fm-row"><span class="fm-name">${esc(t.n)}</span><input data-i="${i}" inputmode="decimal" autocomplete="off" placeholder="?" value="${isFinite(fm.vals[i]) ? fm.vals[i] : ''}"><span class="fm-u">${esc(t.u)}</span></label>`).join('')}
+      <p class="fm-res" id="fmRes"></p></div>
+    <button class="btn text small ripple" id="fmBack"><span class="ms">arrow_back</span>式を直す</button>`;
+  $$('#fmBody .fm-work input').forEach(inp => inp.oninput = () => { fm.vals[+inp.dataset.i] = parseJa(inp.value); fmUpdate(); });
+  $('#fmBack').onclick = fmStep1;
   $('#sessActions').innerHTML = `<button class="btn tonal big ripple" id="btnFmCheck" disabled><span class="ms">fact_check</span>答え合わせ</button>`;
   $('#btnFmCheck').onclick = revealFermi;
-}
-function pickSplit(i) {
-  const x = curQ.item;
-  $$('#fmSplits .fm-split').forEach(b => b.classList.toggle('on', b.dataset.i === String(i)));
-  fm.own = i === 'own'; fm.split = fm.own ? null : x.splits[+i];
-  if (fm.own) {
-    $('#fmWork').innerHTML = `<div class="fm-work"><label class="fm-lab">式と考え方</label><textarea id="fmOwnTxt" rows="4" placeholder="例）人口 1.2億 × 使う人の割合 … ÷ …"></textarea>
-      <label class="fm-lab">答え（${esc(x.unit)}）</label><input id="fmOwnVal" inputmode="decimal" placeholder="例 5万"><p class="fm-res" id="fmRes"></p></div>`;
-    $('#fmOwnVal').oninput = fmUpdate;
-  } else {
-    fm.vals = fm.split.f.map(() => NaN);
-    $('#fmWork').innerHTML = `<div class="fm-work">${fm.split.f.map((f, j) => `
-      ${j ? `<div class="fm-op">${f[3] ? '÷' : '×'}</div>` : ''}
-      <label class="fm-row"><span class="fm-name">${esc(f[0])}</span><input data-j="${j}" inputmode="decimal" autocomplete="off" placeholder="?"><span class="fm-u">${esc(f[2] || '')}</span></label>`).join('')}
-      <p class="fm-res" id="fmRes">＝ ?</p></div>`;
-    $$('#fmWork input').forEach(inp => inp.oninput = () => { fm.vals[+inp.dataset.j] = parseJa(inp.value); fmUpdate(); });
-  }
-  setTimeout(() => $('#fmWork').scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 80);
   fmUpdate();
+  setTimeout(() => $('#fmBody .fm-work input')?.focus({ preventScroll: true }), 60);
 }
-function fmResult() { return fm.own ? parseJa($('#fmOwnVal')?.value) : fermiCalc(fm.vals, fm.split.f); }
 function fmUpdate() {
   const v = fmResult(), u = curQ.item.unit;
-  $('#fmRes').innerHTML = isFinite(v) ? `＝ <b>${fmtBig(v)}</b>${esc(u)}` : fm.own ? '' : '＝ ?';
+  $('#fmFormula').innerHTML = fm.toks.map((t, i) => fmTokHTML(t, i, true)).join('');
+  $('#fmRes').innerHTML = isFinite(v) ? `＝ <b>${fmtBig(v)}</b>${esc(u)}` : '＝ ?';
   $('#btnFmCheck').disabled = !isFinite(v);
 }
+/* ③ 答え合わせ */
 function revealFermi() {
   if (answered || flipped) return;
   const x = curQ.item, v = fmResult();
@@ -652,21 +768,23 @@ function revealFermi() {
   const r = v / x.ref, k = Math.max(r, 1 / r);
   const [cls, msg] = k <= 1.5 ? ['ok', 'ほぼぴったり！'] : k <= 3 ? ['ok', 'いい線！'] : k <= 10 ? ['mid', '桁はだいたい合っている'] : ['ng', '桁がずれた。どの数字がずれたか見てみよう'];
   const rTxt = r >= 1 ? `お手本の ${r.toFixed(1)}倍` : `お手本の ${(1 / r).toFixed(1)}分の1`;
-  let mine;
-  if (fm.own) mine = `自分で考えた式：${$('#fmOwnTxt').value.trim() || '（未記入）'}\n答え：${fmtBig(v)}${x.unit}`;
-  else mine = `分け方：${fm.split.n}\n` + fm.split.f.map((f, j) => `${j ? (f[3] ? '÷ ' : '× ') : ''}${f[0]}：${fmtBig(fm.vals[j])}${f[2]}`).join('\n') + `\n答え：${fmtBig(v)}${x.unit}`;
+  const formula = fm.toks.map(t => t.t === 'el' ? t.n : ` ${t.v} `).join('');
+  const mine = `式：${formula}\n` + fm.toks.map((t, i) => t.t === 'el' ? `・${t.n}：${fmtBig(fm.vals[i])}${t.u}` : '').filter(Boolean).join('\n') + `\n答え：${fmtBig(v)}${x.unit}`;
   noteThink(`${x.q}\n${mine}`);
-  $$('#fmWork input, #fmWork textarea').forEach(i => i.readOnly = true);
-  const mineTable = fm.own ? '' : `<table class="fm-cmp"><tr><th></th><th>あなた</th><th>お手本</th></tr>${fm.split.f.map((f, j) => {
-    const a = fm.vals[j], b = f[1], kk = Math.max(a / b, b / a);
-    return `<tr class="${kk > 2.5 ? 'off' : ''}"><td>${esc(f[0])}</td><td>${fmtBig(a)}</td><td>${fmtBig(b)}${esc(f[2] || '')}</td></tr>`;
-  }).join('')}</table>`;
-  const others = x.splits.filter(s => s !== fm.split).map(s => `<li><b>${esc(s.n)}</b><br>${s.f.map((f, j) => `${j ? (f[3] ? ' ÷ ' : ' × ') : ''}${esc(f[0])} ${fmtBig(f[1])}`).join('')} ＝ 約${fmtBig(fermiCalc(s.f.map(f => f[1]), s.f))}${esc(x.unit)}</li>`).join('');
+  $$('#fmBody input').forEach(i => i.readOnly = true);
+  $('#fmBack')?.remove();
+  const rows = fm.toks.map((t, i) => {
+    if (t.t !== 'el') return '';
+    const m = fmModelVal(x, t.n), a = fm.vals[i];
+    const kk = m ? Math.max(a / m.v, m.v / a) : 1;
+    return `<tr class="${m && kk > 2.5 ? 'off' : ''}"><td>${esc(t.n)}</td><td>${fmtBig(a)}</td><td>${m ? fmtBig(m.v) + esc(m.u) : '<span class="hint">—</span>'}</td></tr>`;
+  }).join('');
+  const models = x.splits.map(s => `<li><b>${esc(s.n)}</b><br>${s.f.map((f, j) => `${j ? (f[3] ? ' ÷ ' : ' × ') : ''}${esc(f[0])} ${fmtBig(f[1])}`).join('')} ＝ 約${fmtBig(fermiCalc(s.f.map(f => f[1]), s.f))}${esc(x.unit)}</li>`).join('');
   $('#explain').innerHTML = `<div class="explain">
     <div class="verdict ${cls === 'ng' ? 'ng' : 'ok'} ${cls}"><span class="ms">${cls === 'ng' ? 'error' : 'flag'}</span>${msg}<span class="v-time">${rTxt}</span></div>
     <div class="sec desc" style="margin-top:12px"><h4><span class="ms">flag</span>答えの目安</h4><p><b>${fmtBig(x.ref)}${esc(x.unit)}</b>　${esc(x.refNote)}</p></div>
-    ${mineTable ? `<div class="sec ov"><h4><span class="ms">compare_arrows</span>数字の置き方（色つき＝大きくずれた）</h4>${mineTable}</div>` : ''}
-    <div class="sec ov"><h4><span class="ms">alt_route</span>${fm.own ? 'お手本の分け方' : 'ほかの分け方'}</h4><ul class="fm-others">${others || '<li>—</li>'}</ul></div>
+    <div class="sec ov"><h4><span class="ms">compare_arrows</span>あなたの数字（お手本にも同じ要素があれば並べます）</h4><table class="fm-cmp"><tr><th></th><th>あなた</th><th>お手本</th></tr>${rows}</table></div>
+    <div class="sec ov"><h4><span class="ms">alt_route</span>お手本の式（一例）</h4><ul class="fm-others">${models}</ul></div>
     <div class="sec desc"><h4><span class="ms">lightbulb</span>コツ</h4><p>${esc(x.tip)}</p></div>
     ${claudeBtnHTML()}</div>`;
   $('#btnClaude').onclick = () => openClaude(curQ.claude(mine));
@@ -868,10 +986,139 @@ function nextQ() {
   save(); showQ();
 }
 
+/* --- 3分モード：今日のメニューの科目から1問ずつ --- */
+function startQuick() {
+  const seen = new Set(), q = [];
+  for (const t of activeTasks()) {
+    if (seen.has(t.mod)) continue; seen.add(t.mod);
+    const m = MD.mod(t.mod);
+    // 思考トレーニングは3分に収まる4択に、財務諸表は計算問題にする
+    const mode = t.mod === 'shikou' ? 'logic' : t.mod === 'zaimu' ? 'ratio' : t.mod === 'dokusho' ? 'kw' : t.mode;
+    const one = m.kind === 'srs' ? buildDailySRS(m, mode, 1) : m.generate(mode, 1, t.filt || {});
+    if (one[0]) q.push({ ...one[0], mod: t.mod, mode });
+  }
+  if (!q.length) { snack('出題できる問題がありません'); return; }
+  startSession({ mod: q[0].mod, mode: q[0].mode, kind: 'quick', queue: q, mix: true });
+}
+function finishQuick() {
+  const ses = SES, t = today();
+  const qBefore = questsOn(t).filter(q => q.done).map(q => q.id);
+  const lvBefore = levelInfo().lv;
+  const wasDone = dayDone(t);
+  const keyMod = {};
+  for (const e of ses.queue) keyMod[e.key] = e;
+  // 最初の問題の並びは retry で入れ替わるので、キーの先頭（科目名）で分ける
+  const groups = {};
+  for (const k of Object.keys(ses.first)) { const mod = k.split(':')[0]; (groups[mod] || (groups[mod] = [])).push(k); }
+  const all = Object.keys(ses.first), n = all.length, ok = all.filter(k => ses.first[k] !== 'again').length;
+  const rows = [];
+  let first = true;
+  for (const [mod, keys] of Object.entries(groups)) {
+    const m = MD.mod(mod); if (!m) continue;
+    const okN = keys.filter(k => ses.first[k] !== 'again').length;
+    const rec = { id: uid(), day: t, at: Date.now(), mod, mode: keyMod[keys[0]]?.mode || m.modes[0].id, kind: 'quick', task: null, quick: true,
+      n: keys.length, ok: okN, ms: Math.round(ses.ms * keys.length / Math.max(n, 1)), nw: 0, miss: keys.filter(k => ses.first[k] === 'again'),
+      pts: Math.round((ses.pts || 0) * keys.length / Math.max(n, 1)), best: first ? (ses.best || 0) : 0 };
+    if (mod === 'anzan' && Object.keys(ses.ty).length) rec.ty = ses.ty;
+    if (first && ses.th?.length) rec.th = ses.th.slice(0, 20);
+    if (first && !wasDone) rec.pts += 30;
+    first = false;
+    S.ses.unshift(rec); S.sync.dirtyS[rec.id] = 1;
+    rows.push(`<div class="term-row"><span class="st ${okN === keys.length ? 'm' : 'w'}"></span><span class="txt"><b>${esc(m.name)}</b><span>${okN}/${keys.length} 正解</span></span></div>`);
+  }
+  if (S.ses.length > 3000) S.ses.length = 3000;
+  $('#combo')?.remove();
+  S.active = null; SES = null; save(); Sync.soon(400);
+  const lvAfter = levelInfo().lv, si = streakInfo();
+  const pts = S.ses.filter(r => r.day === t && r.quick && r.at >= Date.now() - 5000).reduce((a, r) => a + r.pts, 0);
+  const pct = n ? Math.round(ok / n * 100) : 0;
+  $('#resultWrap').innerHTML = `
+    <div class="res-badge gold"><span class="ms">timer</span></div>
+    <h2 class="res-title">3分モード クリア！</h2>
+    <p class="res-sub">${wasDone ? 'おかわり、えらい！' : '今日も連続記録がつながりました'}</p>
+    <p class="res-score"><span id="resPct">0</span><small>%</small></p>
+    <div class="res-pts"><span class="ms">bolt</span>+${pts}pt${wasDone ? '' : '（3分モードボーナス+30）'}</div>
+    ${lvAfter > lvBefore ? `<div class="lvup">レベルアップ！ Lv${lvBefore} → Lv${lvAfter}</div>` : ''}
+    ${questNewHTML(qBefore)}
+    <div class="res-streak"><span class="ms">local_fire_department</span>${si.cur}日連続</div>
+    <div class="res-actions">
+      <button class="btn filled ripple" id="resHome">ホームへ</button>
+      <button class="btn tonal ripple" id="resQuick"><span class="ms">replay</span>もう一度3分モード</button>
+    </div>
+    <div class="res-list"><h3>科目ごと</h3><div class="set-group">${rows.join('')}</div></div>`;
+  hideLayer('session');
+  openLayer('result');
+  stack[stack.length - 1] = { id: 'result', close: () => { hideLayer('result'); renderCurrentTab(); } };
+  countUp($('#resPct'), pct, 900);
+  buzz([40, 60, 40]);
+  confetti();
+  $('#resHome').onclick = () => { closeLayers(1); renderCurrentTab(); };
+  $('#resQuick').onclick = () => { closeLayers(1); startQuick(); };
+}
+
+/* --- クエスト --- */
+function questNew(before) { return questsOn(today()).filter(q => q.done && !before.includes(q.id)); }
+function questNewHTML(before) {
+  const nw = questNew(before); if (!nw.length) return '';
+  const all = questsOn(today()).every(q => q.done);
+  return `<div class="quest-got"><span class="ms">military_tech</span><div><b>クエスト達成！</b>${nw.map(q => `<span>${esc(q.l)}　+${QUEST_PTS}pt</span>`).join('')}${all ? `<span>3つ全部クリア　+${QUEST_PTS}pt</span>` : ''}</div></div>`;
+}
+function questCardHTML() {
+  const qs = questsOn(today()), d = qs.filter(q => q.done).length;
+  return `<article class="card outlined quests">
+    <div class="q-head"><span class="ms">flag</span><b>今日のクエスト</b><span class="q-count">${d}/3</span></div>
+    ${qs.map(q => `<div class="quest ${q.done ? 'done' : ''}"><span class="ms">${q.done ? 'check_circle' : 'radio_button_unchecked'}</span>
+      <div class="q-txt"><span>${esc(q.l)}</span><i class="tbar"><i style="width:${q.cur / q.g * 100}%"></i></i></div><small>${q.g > 1 ? `${q.cur}/${q.g}` : ''} +${QUEST_PTS}</small></div>`).join('')}
+    <p class="q-foot">${d === 3 ? '全部クリア！ボーナス +' + QUEST_PTS + 'pt' : '3つ全部でボーナス +' + QUEST_PTS + 'pt'}</p>
+  </article>`;
+}
+
+/* --- Obsidianの日記に記録 --- */
+function diaryMD(day = today()) {
+  const ss = S.ses.filter(s => s.day === day);
+  if (!ss.length) return '';
+  const n = sumBy(ss, s => s.n), ok = sumBy(ss, s => s.ok), ms = sumBy(ss, s => s.ms);
+  const pts = ss.reduce((a, r) => a + sesPts(r), 0) + questBonus(questsOn(day, ss));
+  const si = streakInfo(), qs = questsOn(day, ss);
+  const byMod = {};
+  for (const s of ss) { const k = modName(s.mod, s.mode); byMod[k] = (byMod[k] || 0) + s.n; }
+  const lines = [
+    '## 毎日ドリル', '',
+    `- 今日のメニュー：${goalMetOn(day) ? '全部完了' : quickDone(day) ? '3分モードをクリア' : '途中まで'}／連続 ${si.cur}日`,
+    `- 解いた数：${n}問・正解率 ${n ? Math.round(ok / n * 100) : 0}%・${Math.round(ms / 60000)}分・+${pts}pt（Lv${levelInfo().lv}）`,
+    `- クエスト：${qs.filter(q => q.done).length}/3（${qs.map(q => (q.done ? '✓' : '・') + q.l).join('、')}）`,
+    `- 内わけ：${Object.entries(byMod).map(([k, v]) => `${k} ${v}`).join('、')}`,
+  ];
+  const th = ss.flatMap(s => s.th || []);
+  if (th.length) {
+    lines.push('', '### 思考トレーニング・読書で書いたこと');
+    for (const x of th.slice(0, 12)) {
+      const [q, ...rest] = String(x.a).split('\n');
+      lines.push(`- **${q.trim()}**`);
+      for (const r of rest) if (r.trim()) lines.push(`  - ${r.trim()}`);
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+function sendDiary() {
+  const day = today(), md = diaryMD(day);
+  if (!md) { snack('今日の記録がまだありません'); return; }
+  const go2 = () => {
+    try { navigator.clipboard?.writeText(md); } catch (e) { }
+    S.diaryAt = S.diaryAt || {}; S.diaryAt[day] = Date.now(); save();
+    location.href = 'obsidian://new?vault=' + encodeURIComponent('atama') + '&file=' + encodeURIComponent('日記/' + day) + '&append=true&content=' + encodeURIComponent('\n' + md);
+    setTimeout(() => snack('Obsidianに送りました。開かないときは、コピーした内容を日記に貼り付けてください'), 600);
+  };
+  if (S.diaryAt?.[day]) dialog({ icon: 'edit_note', title: 'もう一度記録しますか？', body: '今日はもう日記に送っています。もう一度送ると、日記に同じ見出しがもう1つ足されます。', actions: [{ l: 'やめる' }, { l: '送る', primary: true, fn: go2 }] });
+  else go2();
+}
+
 /* --- 結果 --- */
 function nextOpenTask(exceptId) { return activeTasks().find(t => t.id !== exceptId && taskDone(t) < t.n); }
 function finishSession() {
   stopTimer();
+  if (SES.mix) return finishQuick();
+  const qBefore = questsOn(today()).filter(q => q.done).map(q => q.id);
   const ses = SES, m = MD.mod(ses.mod);
   const firsts = Object.values(ses.first), n = firsts.length, ok = firsts.filter(g => g !== 'again').length;
   const missed = Object.keys(ses.first).filter(k => ses.first[k] === 'again');
@@ -912,6 +1159,7 @@ function finishSession() {
     <p class="res-score"><span id="resPct">0</span><small>%</small></p>
     ${rec ? `<div class="res-pts"><span class="ms">bolt</span>+${rec.pts}pt${rec.allDone ? '（完了ボーナス+50）' : ''}${rec.best >= 3 ? `・最大${rec.best}連続` : ''}</div>` : ''}
     ${lvAfter > lvBefore ? `<div class="lvup">レベルアップ！ Lv${lvBefore} → Lv${lvAfter}</div>` : ''}
+    ${questNewHTML(qBefore)}
     ${si.todayDone && allDone ? `<div class="res-streak"><span class="ms">local_fire_department</span>${si.cur}日連続で達成</div>` : ''}
     <div class="res-grid">
       <div><b>${ok}<small style="font-size:13px">/${n}</small></b><span>正解</span></div>
@@ -930,7 +1178,7 @@ function finishSession() {
   stack[stack.length - 1] = { id: 'result', close: () => { hideLayer('result'); renderCurrentTab(); } };
   countUp($('#resPct'), pct, 1000);
   buzz(allDone ? [40, 60, 40, 60, 80] : 20);
-  if (allDone || pct === 100 || lvAfter > lvBefore) confetti();
+  if (allDone || pct === 100 || lvAfter > lvBefore || questNew(qBefore).length) confetti();
 
   $('#resHome').onclick = () => { closeLayers(1); go('home', true); };
   $('#resNext')?.addEventListener('click', async () => { await closeLayers(1); startTask(nextT); });
@@ -1013,7 +1261,7 @@ function renderStats() {
         const keys = items.map(it => m.key(it, md.id));
         const mast = keys.filter(k => statusK(k) === 'master').length, sn = keys.filter(seenK).length, due = keys.filter(k => dueK(k)).length;
         return `<div class="mastery-row"><div class="mastery-top"><b><span class="dot tone-${m.tone}"></span>${esc(modName(m.id, md.id))}</b><span>定着 ${mast}・学習中 ${sn - mast}・全 ${items.length}${due ? `・期限 ${due}` : ''}</span></div>
-          <div class="stack"><i class="m" style="width:${mast / items.length * 100}%"></i><i class="l" style="width:${(sn - mast) / items.length * 100}%"></i></div></div>`;
+          <div class="stack"><i class="m" style="width:${mast / (items.length || 1) * 100}%"></i><i class="l" style="width:${(sn - mast) / items.length * 100}%"></i></div></div>`;
       }).join('');
     }
     const agg = {};

@@ -86,10 +86,45 @@ if ((S.taskV || 0) < 2) {
   try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
 }
 
+/* ---------------- 今日のクエスト ----------------
+   日付ごとに3つ選ぶ（同じ日なら、どの端末でも同じ3つ）。達成すると1つ30pt、3つ全部でさらに30pt。
+   達成はその日の記録から計算するので、保存しなくても同期される。 */
+const sumBy = (ss, f) => ss.reduce((a, s) => a + (f(s) || 0), 0);
+const QUESTS = [
+  { id: 'n30', l: '合計30問を解く', g: 30, v: ss => sumBy(ss, s => s.n) },
+  { id: 'combo5', l: '5問続けて正解する', g: 5, v: ss => Math.max(0, ...ss.map(s => s.best || 0)) },
+  { id: 'think1', l: '思考トレーニングを1問', g: 1, v: ss => sumBy(ss.filter(s => s.mod === 'shikou'), s => s.n) },
+  { id: 'zaimu3', l: '財務諸表を3問', g: 3, v: ss => sumBy(ss.filter(s => s.mod === 'zaimu'), s => s.n) },
+  { id: 'anzan10', l: '暗算で10問正解', g: 10, v: ss => sumBy(ss.filter(s => s.mod === 'anzan'), s => s.ok) },
+  { id: 'new10', l: '新しい問題を10問', g: 10, v: ss => sumBy(ss, s => s.nw) },
+  { id: 'acc90', l: '10問以上を正解率90%でクリア', g: 1, v: ss => ss.some(s => s.n >= 10 && s.ok / s.n >= 0.9) ? 1 : 0 },
+  { id: 'quick', l: '3分モードをクリア', g: 1, v: ss => ss.some(s => s.quick) ? 1 : 0 },
+  { id: 'all', l: '今日のメニューを全部終える', g: 1, v: (ss, day) => goalMetOn(day) ? 1 : 0 },
+  { id: 'eigo20', l: '英単語を20問', g: 20, v: ss => sumBy(ss.filter(s => s.mod === 'eigo'), s => s.n) },
+  { id: 'kanjiw', l: '漢字の書きを10問', g: 10, v: ss => sumBy(ss.filter(s => s.mod === 'kanji' && s.mode === 'write'), s => s.n) },
+  { id: 'ryaku10', l: '略語で10問正解', g: 10, v: ss => sumBy(ss.filter(s => s.mod === 'ryakugo'), s => s.ok) },
+  { id: 'yougo15', l: '資格用語を15問', g: 15, v: ss => sumBy(ss.filter(s => s.mod === 'yougo'), s => s.n) },
+  { id: 'books5', l: '読書カードを5枚', g: 5, v: ss => sumBy(ss.filter(s => s.mod === 'dokusho'), s => s.n), need: () => MD.mod('dokusho')?.items().length },
+];
+const QUEST_PTS = 30;
+function seedRand(str) { let h = 2166136261; for (const ch of str) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return () => { h ^= h << 13; h ^= h >>> 17; h ^= h << 5; return ((h >>> 0) % 100000) / 100000; }; }
+function questsOn(day, ss = S.ses.filter(s => s.day === day)) {
+  const r = seedRand('quest:' + day);
+  const order = QUESTS.map(q => [r(), q]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
+  return order.filter(q => !q.need || q.need()).slice(0, 3).map(q => { const cur = Math.min(q.v(ss, day), q.g); return { id: q.id, l: q.l, g: q.g, cur, done: cur >= q.g }; });
+}
+function questBonus(qs) { const d = qs.filter(q => q.done).length; return d * QUEST_PTS + (d === 3 ? QUEST_PTS : 0); }
+
 /* ---------------- ポイントとレベル ---------------- */
 const sesPts = r => r.pts != null ? r.pts : (r.ok || 0) * 10;
-function xpTotal() { return S.ses.reduce((a, r) => a + sesPts(r), 0); }
-function xpToday() { const t = today(); return S.ses.filter(r => r.day === t).reduce((a, r) => a + sesPts(r), 0); }
+function xpTotal() {
+  const byDay = {};
+  for (const r of S.ses) (byDay[r.day] || (byDay[r.day] = [])).push(r);
+  let xp = 0;
+  for (const [day, ss] of Object.entries(byDay)) xp += ss.reduce((a, r) => a + sesPts(r), 0) + questBonus(questsOn(day, ss));
+  return xp;
+}
+function xpToday() { const t = today(), ss = S.ses.filter(r => r.day === t); return ss.reduce((a, r) => a + sesPts(r), 0) + questBonus(questsOn(t, ss)); }
 // レベルnからn+1に必要なポイント = 100 + 50×(n-1)
 function levelInfo(xp = xpTotal()) {
   let lv = 1, need = 100, rest = xp;
@@ -211,16 +246,30 @@ function goalMetOn(day) {
   // 過去の日は、その日に「今日のメニューを全部終えた」印で判定
   return S.ses.some(s => s.day === day && s.allDone);
 }
+/** 3分モードをクリアした日 */
+const quickDone = day => S.ses.some(s => s.day === day && s.quick);
+/** 連続記録に数える日：メニューを全部終えた日か、3分モードをクリアした日 */
+const dayDone = day => goalMetOn(day) || quickDone(day);
+/** その日の週（月曜はじまり）の月曜日 */
+function weekOf(day) { const w = (parseD(day).getDay() + 6) % 7; return addDays(day, -w); }
 function streakInfo() {
   const t = today();
-  const todayDone = goalMetOn(t);
+  const todayDone = dayDone(t);
   let cur = 0, d = todayDone ? t : addDays(t, -1);
-  while (goalMetOn(d)) { cur++; d = addDays(d, -1); }
+  const usedWeek = new Set(), frozen = [];
+  for (let guard = 0; guard < 4000; guard++) {
+    if (dayDone(d)) { cur++; d = addDays(d, -1); continue; }
+    // お守り：週に1回、前の日にやっていれば1日の休みを埋める
+    const wk = weekOf(d), prev = addDays(d, -1);
+    if (!usedWeek.has(wk) && dayDone(prev)) { usedWeek.add(wk); frozen.push(d); d = prev; continue; }
+    break;
+  }
+  const charmLeft = !usedWeek.has(weekOf(t)) && !frozen.some(x => weekOf(x) === weekOf(t));
   // 最長
-  const days = [...new Set(S.ses.filter(s => s.allDone).map(s => s.day))].sort();
+  const days = [...new Set(S.ses.filter(s => s.allDone || s.quick).map(s => s.day))].sort();
   let best = 0, run = 0, prev = null;
   for (const x of days) { run = prev && diffDays(prev, x) === 1 ? run + 1 : 1; best = Math.max(best, run); prev = x; }
-  return { cur, best: Math.max(best, cur), todayDone };
+  return { cur, best: Math.max(best, cur), todayDone, frozen, charmLeft };
 }
 function totals() {
   let n = 0, ok = 0, ms = 0;
