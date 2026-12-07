@@ -43,12 +43,14 @@ const DEFAULT_TASKS = [
   { id: 'e-word', mod: 'eigo', mode: 'en2ja', n: 15, on: true },
   { id: 'a-mix', mod: 'anzan', mode: 'mix', n: 10, on: true },
   { id: 'y-card', mod: 'yougo', mode: 'flash', n: 10, on: true },
+  { id: 'r-ab', mod: 'ryakugo', mode: 'ab2ja', n: 10, on: true },
+  { id: 'z-mix', mod: 'zaimu', mode: 'mix', n: 3, on: true },
 ];
 const DEFAULT = {
   v: 1,
   p: {},              // 問題ごとの記録 { key: {b,due,s,c,l,last,u,q?} }
   ses: [],            // 学習セッションの記録
-  set: { theme: 'blue', dark: 'system', haptics: true, speak: true, tasks: DEFAULT_TASKS, u: 0 },
+  set: { theme: 'pop', dark: 'light', haptics: true, speak: true, tasks: DEFAULT_TASKS, u: 0 },
   study: { mod: 'kanji', mode: 'read', count: 10, pick: 'auto', filt: {} },
   sync: { dirtyP: {}, dirtyS: {}, dirtySet: false, last: 0, email: '' },
   active: null,
@@ -67,6 +69,24 @@ function load() {
 }
 let S = load();
 if (!S.since) S.since = today();
+// v1.1: 白ベースのポップなテーマへ一度だけ切り替える
+if (!S.popV) {
+  S.popV = 1; S.set.theme = 'pop'; S.set.dark = 'light';
+  for (const d of DEFAULT_TASKS) if (!S.set.tasks.some(t => t.id === d.id)) S.set.tasks.push(structuredClone(d));
+  S.set.u = Date.now(); if (S.sync) S.sync.dirtySet = true;
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
+}
+
+/* ---------------- ポイントとレベル ---------------- */
+const sesPts = r => r.pts != null ? r.pts : (r.ok || 0) * 10;
+function xpTotal() { return S.ses.reduce((a, r) => a + sesPts(r), 0); }
+function xpToday() { const t = today(); return S.ses.filter(r => r.day === t).reduce((a, r) => a + sesPts(r), 0); }
+// レベルnからn+1に必要なポイント = 100 + 50×(n-1)
+function levelInfo(xp = xpTotal()) {
+  let lv = 1, need = 100, rest = xp;
+  while (rest >= need) { rest -= need; lv++; need = 100 + 50 * (lv - 1); }
+  return { lv, cur: rest, need, pct: rest / need };
+}
 let saveFailed = false;
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(S)); saveFailed = false; }

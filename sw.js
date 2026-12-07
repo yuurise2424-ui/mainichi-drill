@@ -1,10 +1,10 @@
 /* 毎日ドリル Service Worker：アプリ本体は通信優先（オフライン時は保存済みで起動）、フォントとSupabaseの部品は保存済み優先 */
-const VERSION = 'v1.0.1';
+const VERSION = 'v1.1.2';
 const APP = 'mainichi-app-' + VERSION;
 const EXT = 'mainichi-ext-v1';
-const SHELL = ['./', 'index.html', 'app.css', 'drill.css', 'config.js', 'themes.js', 'core.js', 'app.js',
-  'data/yougo.js', 'data/kanji.js', 'data/eigo.js',
-  'modules/yougo.js', 'modules/kanji.js', 'modules/eigo.js', 'modules/anzan.js',
+const SHELL = ['./', 'index.html', 'app.css', 'drill.css', 'pop.css', 'config.js', 'themes.js', 'theme-pop.js', 'core.js', 'app.js',
+  'data/yougo.js', 'data/kanji.js', 'data/eigo.js', 'data/ryakugo.js',
+  'modules/yougo.js', 'modules/kanji.js', 'modules/eigo.js', 'modules/anzan.js', 'modules/zaimu.js', 'modules/ryakugo.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(APP).then(c => c.addAll(SHELL))); });

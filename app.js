@@ -2,7 +2,7 @@
    毎日ドリル — 画面と出題
    ========================================================= */
 'use strict';
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 
 /* ---------------- 見た目 ---------------- */
 const mqDark = matchMedia('(prefers-color-scheme: dark)');
@@ -121,6 +121,13 @@ Sync.on(() => {
 });
 document.addEventListener('md:synced', () => { applyTheme(); if (!$('.layer.open')) renderCurrentTab(); });
 $('#syncPill').onclick = () => go('settings');
+function renderLv() {
+  const L = levelInfo();
+  let el = $('#lvPill');
+  if (!el) { el = document.createElement('span'); el.id = 'lvPill'; el.className = 'lv-pill'; $('#syncPill').after(el); el.onclick = () => go('stats'); }
+  el.innerHTML = `<b>${L.lv}</b>Lv<span class="lv-bar"><i style="width:${Math.round(L.pct * 100)}%"></i></span>`;
+  el.title = `次のレベルまで ${L.need - L.cur}pt`;
+}
 
 /* =========================================================
    ホーム
@@ -143,6 +150,7 @@ function renderHome() {
   const h = new Date().getHours();
   $('#greet').textContent = (h < 5 ? 'こんばんは' : h < 11 ? 'おはようございます' : h < 18 ? 'こんにちは' : 'こんばんは') + `・${new Date().getMonth() + 1}月${new Date().getDate()}日（${WD[new Date().getDay()]}）`;
   const p = $('#syncPill'); p.innerHTML = syncPillHTML(); p.dataset.st = Sync.user ? Sync.status : 'off';
+  renderLv();
   const tasks = activeTasks();
   const infos = tasks.map(t => ({ t, ...taskInfo(t) }));
   const goal = tasks.reduce((a, t) => a + t.n, 0);
@@ -165,6 +173,7 @@ function renderHome() {
     <div class="hero-body">
       <p class="hero-title">${allOk ? '今日はぜんぶ完了！' : tasks.length ? `あと ${left.length}メニュー` : 'メニューが空です'}</p>
       <p class="hero-sub">${allOk ? 'おかわりや苦手の復習もできます' : left.length ? `次は ${esc(modName(left[0].t.mod, left[0].t.mode))}` : '設定でメニューを追加'}</p>
+      <p class="hero-pts"><span class="ms">bolt</span>今日 ${xpToday()}pt</p>
       ${tasks.length ? `<button class="btn filled ripple" id="btnNextTask"><span class="ms">${allOk ? 'replay' : 'play_arrow'}</span>${allOk ? 'もう1セット' : doneN ? '続ける' : '始める'}</button>` : ''}
     </div>
   </article>
@@ -346,7 +355,7 @@ function startSession({ mod, mode, kind, task, queue, filt, label }) {
   SES = {
     id: uid(), mod, mode, kind, task: task || null, label: label || '', filt: filt || {},
     queue: queue.map(e => m.kind === 'srs' ? { key: e.key, id: e.item.id } : { key: e.key, item: e.item, review: !!e.review }),
-    idx: 0, phase: 'main', retry: [], first: {}, ms: 0, nw: 0, ty: {}, qc: {}, started: Date.now(),
+    idx: 0, phase: 'main', retry: [], first: {}, ms: 0, nw: 0, ty: {}, qc: {}, started: Date.now(), pts: 0, combo: 0, best: 0,
   };
   S.active = SES; save();
   openSession();
@@ -569,11 +578,11 @@ function renderNumber(q) {
   numBuf = '';
   const qz = $('#quiz'); qz.classList.add('num'); qz.scrollTop = 0;
   qz.innerHTML = `<div class="prompt"><div class="q-meta">${q.badges || ''}<span class="badge timer"><span class="ms">timer</span><span id="tmr">0.0</span>秒</span></div>${q.prompt}</div>
-    <div class="num-disp" id="numDisp"><span id="numVal" class="ph">答えを入力</span><small>${esc(q.unit)}</small></div>
     <div id="explain"></div>
+    <div class="pad-dock"><div class="num-disp" id="numDisp"><span id="numVal" class="ph">答えを入力</span><small>${esc(q.unit)}</small></div>
     <div class="keypad" id="keypad">${['7', '8', '9', '4', '5', '6', '1', '2', '3', q.neg ? '−' : '00', '0', '.'].map(k => `<button class="key ripple" data-k="${k}">${k}</button>`).join('')}
       <button class="key fn ripple" data-k="bs" aria-label="1文字消す"><span class="ms">backspace</span></button>
-      <button class="key ok ripple" data-k="ok"><span class="ms">keyboard_return</span>決定</button></div>`;
+      <button class="key ok ripple" data-k="ok"><span class="ms">keyboard_return</span>決定</button></div></div>`;
   $('#sessActions').innerHTML = '';
   const t0 = Date.now();
   timerId = setInterval(() => { const el = $('#tmr'); if (el) el.textContent = ((Date.now() - t0) / 1000).toFixed(1); }, 100);
@@ -634,12 +643,47 @@ addEventListener('keydown', e => {
   }
 });
 
+/* --- ポイント・コンボ --- */
+function gainPts(g) {
+  if (SES.pts == null) { SES.pts = 0; SES.combo = 0; SES.best = 0; }
+  if (g === 'again') { SES.combo = 0; showCombo(); return; }
+  SES.combo++; SES.best = Math.max(SES.best, SES.combo);
+  const add = (g === 'hard' ? 5 : 10) + Math.min(SES.combo - 1, 5) * 2;
+  SES.pts += add;
+  flyPts(add); showCombo();
+}
+function showCombo() {
+  $('#combo')?.remove();
+  if (!SES || SES.combo < 3) return;
+  const el = document.createElement('div'); el.id = 'combo'; el.className = 'combo';
+  el.innerHTML = `<span class="ms">local_fire_department</span>${SES.combo}連続！`;
+  $('#session').appendChild(el);
+}
+function flyPts(n) {
+  const ref = $('#explain .verdict') || $('#numDisp') || $('#sessActions');
+  const r = ref ? ref.getBoundingClientRect() : { left: innerWidth / 2, width: 0, top: innerHeight / 2 };
+  const x = r.left + r.width / 2, y = r.top;
+  const f = document.createElement('div'); f.className = 'pts-fly'; f.textContent = '+' + n;
+  f.style.left = x + 'px'; f.style.top = y + 'px'; document.body.appendChild(f);
+  setTimeout(() => f.remove(), 1100);
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const cols = ['#5b4bdb', '#d63384', '#14a05a', '#ffb84d', '#ff4d6d'];
+  for (let i = 0; i < 10; i++) {
+    const b = document.createElement('div'); b.className = 'burst';
+    const ang = Math.PI * 2 * i / 10, d = 40 + Math.random() * 30;
+    b.style.left = x + 'px'; b.style.top = (y + 10) + 'px'; b.style.background = cols[i % cols.length];
+    b.style.setProperty('--dx', Math.cos(ang) * d + 'px'); b.style.setProperty('--dy', Math.sin(ang) * d + 'px');
+    document.body.appendChild(b); setTimeout(() => b.remove(), 800);
+  }
+}
+
 /* --- 記録 --- */
 function recordAnswer(g) {
   const e = curE(), m = MD.mod(SES.mod);
   const dt = Math.min(Date.now() - shownAt, 120000);
   if (SES.phase === 'main' && !SES.first[e.key]) {
     SES.first[e.key] = g;
+    gainPts(g);
     if (m.kind === 'srs') { if (applyGrade(e.key, g)) SES.nw++; }
     else {
       m.record(e, g !== 'again');
@@ -671,9 +715,10 @@ function finishSession() {
   const missed = Object.keys(ses.first).filter(k => ses.first[k] === 'again');
   const t = today();
   const wasMet = dayStat(t).met;
+  const lvBefore = levelInfo().lv;
   let rec = null;
   if (n) {
-    rec = { id: ses.id, day: t, at: Date.now(), mod: ses.mod, mode: ses.mode, kind: ses.kind, task: ses.task, n, ok, ms: ses.ms, nw: ses.nw, miss: missed.slice(0, 60) };
+    rec = { id: ses.id, day: t, at: Date.now(), mod: ses.mod, mode: ses.mode, kind: ses.kind, task: ses.task, n, ok, ms: ses.ms, nw: ses.nw, miss: missed.slice(0, 60), pts: ses.pts != null ? ses.pts : ok * 10, best: ses.best || 0 };
     if (Object.keys(ses.ty).length) rec.ty = ses.ty;
     if (m.kind === 'gen') rec.missQ = ses.queue.filter(e => missed.includes(e.key)).slice(0, 30).map(e => e.item);
     S.ses.unshift(rec);
@@ -681,8 +726,11 @@ function finishSession() {
     if (S.ses.length > 3000) S.ses.length = 3000;
     S.sync.dirtyS[rec.id] = 1;
   }
+  if (rec?.allDone) rec.pts += 50;
+  $('#combo')?.remove();
   S.active = null; SES = null; save();
   Sync.soon(400);
+  const lvAfter = levelInfo().lv;
   $('#sessBar').style.width = '100%';
 
   const si = streakInfo();
@@ -693,12 +741,14 @@ function finishSession() {
   const title = allDone ? '今日のメニュー完了！' : pct >= 80 ? 'すばらしい！' : pct >= 50 ? 'おつかれさま！' : 'よく頑張りました';
   const missRows = m.kind === 'srs'
     ? missed.map(k => ses.queue.find(e => e.key === k)).filter(Boolean).map(e => m.get(e.id)).filter(Boolean).map(it => rowHTML(m, it, m.key(it, ses.mode)))
-    : (rec?.missQ || []).map(p => `<div class="term-row"><span class="st w"></span><span class="txt"><b>${esc(p.q)}</b><span>答え ${fmtN(p.a)}${esc(p.unit || '')}</span></span></div>`);
+    : (rec?.missQ || []).map(p => `<div class="term-row"><span class="st w"></span><span class="txt"><b>${esc(m.label(p))}</b><span>${esc(m.sub(p))}</span></span></div>`);
   $('#resultWrap').innerHTML = `
     <div class="res-badge ${allDone ? 'gold' : ''}"><span class="ms">${allDone ? 'emoji_events' : pct >= 80 ? 'military_tech' : 'task_alt'}</span></div>
     <h2 class="res-title">${title}</h2>
     <p class="res-sub">${esc(modName(ses.mod, ses.mode))}</p>
     <p class="res-score"><span id="resPct">0</span><small>%</small></p>
+    ${rec ? `<div class="res-pts"><span class="ms">bolt</span>+${rec.pts}pt${rec.allDone ? '（完了ボーナス+50）' : ''}${rec.best >= 3 ? `・最大${rec.best}連続` : ''}</div>` : ''}
+    ${lvAfter > lvBefore ? `<div class="lvup">レベルアップ！ Lv${lvBefore} → Lv${lvAfter}</div>` : ''}
     ${si.todayDone && allDone ? `<div class="res-streak"><span class="ms">local_fire_department</span>${si.cur}日連続で達成</div>` : ''}
     <div class="res-grid">
       <div><b>${ok}<small style="font-size:13px">/${n}</small></b><span>正解</span></div>
@@ -717,7 +767,7 @@ function finishSession() {
   stack[stack.length - 1] = { id: 'result', close: () => { hideLayer('result'); renderCurrentTab(); } };
   countUp($('#resPct'), pct, 1000);
   buzz(allDone ? [40, 60, 40, 60, 80] : 20);
-  if (allDone || pct === 100) confetti();
+  if (allDone || pct === 100 || lvAfter > lvBefore) confetti();
 
   $('#resHome').onclick = () => { closeLayers(1); go('home', true); };
   $('#resNext')?.addEventListener('click', async () => { await closeLayers(1); startTask(nextT); });
@@ -912,7 +962,7 @@ function renderSettings() {
       <label class="set-item ripple" style="cursor:pointer"><span class="ms">upload</span><div class="txt"><b>記録を読み込む</b><span>書き出したJSONから戻す（前の「用語ドリル」の記録も可）</span></div><input type="file" id="fileImport" accept="application/json,.json" hidden></label>
       <button class="set-item ripple danger" id="btnReset"><span class="ms">delete_forever</span><div class="txt"><b>この端末の記録を消す</b><span>ログイン中ならSupabaseの記録は残ります</span></div></button>
     </div>
-    <p class="hint" style="text-align:center;margin:24px 0">毎日ドリル v${VERSION}・漢字 ${MD.mod('kanji').items().length}・英単語 ${MD.mod('eigo').items().length}・用語 ${MD.mod('yougo').items().length}</p>`;
+    <p class="hint" style="text-align:center;margin:24px 0">毎日ドリル v${VERSION}・漢字 ${MD.mod('kanji').items().length}・英単語 ${MD.mod('eigo').items().length}・用語 ${MD.mod('yougo').items().length}・略語 ${MD.mod('ryakugo').items().length}</p>`;
 
   if (Sync.user) {
     $('#btnSyncNow').onclick = () => { buzz(6); Sync.run(true); };
