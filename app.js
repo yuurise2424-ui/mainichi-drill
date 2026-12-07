@@ -2,7 +2,7 @@
    毎日ドリル — 画面と出題
    ========================================================= */
 'use strict';
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 
 /* ---------------- 見た目 ---------------- */
 const mqDark = matchMedia('(prefers-color-scheme: dark)');
@@ -120,6 +120,23 @@ Sync.on(() => {
   if (tab === 'settings' && !$('#settingsContent input:focus')) renderSettings();
 });
 document.addEventListener('md:synced', () => { applyTheme(); if (!$('.layer.open')) renderCurrentTab(); });
+// パスワード再設定のメールから戻ってきたら、新しいパスワードを決める
+function askNewPassword() {
+  dialog({
+    icon: 'key', title: '新しいパスワードを決める', raw: true,
+    body: '<p>6文字以上で入れてください。</p><label class="tf"><span>新しいパスワード</span><input type="password" id="newPw" autocomplete="new-password"></label>',
+    onBody: b => setTimeout(() => $('#newPw', b)?.focus(), 100),
+    actions: [{ l: 'あとで' }, {
+      l: '決定', primary: true, fn: async () => {
+        const pw = $('#newPw')?.value || '';
+        if (pw.length < 6) { snack('6文字以上にしてください'); return askNewPassword(); }
+        try { await Sync.updatePassword(pw); snack('パスワードを変えました。ログインしています'); renderCurrentTab(); }
+        catch (e) { snack('エラー：' + (e.message || e)); askNewPassword(); }
+      },
+    }],
+  });
+}
+document.addEventListener('md:recovery', askNewPassword);
 $('#syncPill').onclick = () => go('settings');
 function renderLv() {
   const L = levelInfo();
@@ -1338,6 +1355,7 @@ function renderSettings() {
         <label class="tf"><span>メールアドレス</span><input type="email" id="auEmail" autocomplete="email" value="${esc(S.sync.email || '')}"></label>
         <label class="tf"><span>パスワード${authMode === 'up' ? '（6文字以上）' : ''}</span><input type="password" id="auPass" autocomplete="${authMode === 'up' ? 'new-password' : 'current-password'}"></label>
         <button class="btn filled ripple" id="btnAuth"><span class="ms">${authMode === 'up' ? 'person_add' : 'login'}</span>${authMode === 'up' ? '登録する' : 'ログイン'}</button>
+        ${authMode === 'in' ? '<button class="btn text small ripple" id="btnForgot">パスワードを忘れた</button>' : ''}
         <p class="hint" style="margin:0">ログインすると、記録がSupabaseに保存され、スマホとPCで同じ記録を使えます。記録は本人しか見られません。${Sync.status === 'offline' ? '<br>※今は通信できないため、ログインできません。' : ''}</p>
       </div>`;
   const tasks = S.set.tasks.map((t, i) => {
@@ -1379,6 +1397,14 @@ function renderSettings() {
     $('#btnSyncNow').onclick = () => { buzz(6); Sync.run(true); };
     $('#btnLogout').onclick = () => dialog({ icon: 'logout', title: 'ログアウトしますか？', body: 'この端末の記録は残ります。もう一度ログインすれば同期が再開します。', actions: [{ l: 'やめる' }, { l: 'ログアウト', primary: true, fn: () => Sync.signOut() }] });
   } else {
+    $('#btnForgot')?.addEventListener('click', async () => {
+      const email = $('#auEmail').value.trim();
+      if (!email) { snack('先にメールアドレスを入れてください'); return; }
+      try {
+        await Sync.resetPassword(email);
+        dialog({ icon: 'mark_email_unread', title: '再設定のメールを送りました', body: `${esc(email)} に届いたメールのリンクを押すと、このアプリが開いて新しいパスワードを決められます。届かないときは迷惑メールも見てください。`, actions: [{ l: 'OK', primary: true }] });
+      } catch (e) { snack(/rate|seconds/i.test(String(e.message)) ? '少し時間をおいてから、もう一度押してください' : 'エラー：' + (e.message || e)); }
+    });
     $('#authSeg').onclick = e => { const b = e.target.closest('[data-a]'); if (b) { authMode = b.dataset.a; renderSettings(); } };
     $('#btnAuth').onclick = async () => {
       const email = $('#auEmail').value.trim(), pw = $('#auPass').value;
@@ -1387,7 +1413,8 @@ function renderSettings() {
       try {
         if (authMode === 'up') {
           const r = await Sync.signUp(email, pw);
-          if (r === 'confirm') dialog({ icon: 'mark_email_unread', title: '確認メールを送りました', body: `${esc(email)} に届いたメールのリンクを押してから、「ログイン」してください。`, actions: [{ l: 'OK', primary: true, fn: () => { authMode = 'in'; renderSettings(); } }] });
+          if (r === 'exists') dialog({ icon: 'person', title: 'このメールアドレスは登録済みです', body: `${esc(email)} はすでに登録されています（ほかのアプリで作ったアカウントも同じです）。「ログイン」から、そのときのパスワードで入ってください。忘れた場合は「パスワードを忘れた」から再設定できます。`, actions: [{ l: 'OK', primary: true, fn: () => { authMode = 'in'; renderSettings(); } }] });
+          else if (r === 'confirm') dialog({ icon: 'mark_email_unread', title: '確認メールを送りました', body: `${esc(email)} に届いたメールのリンクを押してから、「ログイン」してください。`, actions: [{ l: 'OK', primary: true, fn: () => { authMode = 'in'; renderSettings(); } }] });
           else snack('登録してログインしました');
         } else { await Sync.signIn(email, pw); snack('ログインしました。記録を同期します'); }
       } catch (e) {

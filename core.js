@@ -312,7 +312,9 @@ const Sync = {
       this.client = lib.createClient(cfg.supabaseUrl, cfg.supabaseKey, { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'mainichi-drill-auth' } });
       const { data } = await this.client.auth.getSession();
       this.user = data.session?.user || null;
-      this.client.auth.onAuthStateChange((_e, session) => {
+      this.client.auth.onAuthStateChange((ev, session) => {
+        // 再設定メールのリンクから戻ってきたとき
+        if (ev === 'PASSWORD_RECOVERY') setTimeout(() => document.dispatchEvent(new CustomEvent('md:recovery')), 300);
         const was = this.user?.id;
         this.user = session?.user || null;
         if (this.user && this.user.id !== was) this.run(true);
@@ -337,7 +339,19 @@ const Sync = {
     const { data, error } = await this.client.auth.signUp({ email, password, options: { emailRedirectTo: location.origin + location.pathname } });
     if (error) throw error;
     if (data.session) { this.user = data.user; S.sync.email = email; save(); await this.run(true); return 'in'; }
+    // 登録済みのアドレスだと、メールは送られず identities が空で返ってくる
+    if (data.user && Array.isArray(data.user.identities) && !data.user.identities.length) return 'exists';
     return 'confirm';
+  },
+  // パスワードを忘れたとき：再設定のメールを送る
+  async resetPassword(email) {
+    if (!this.client) await this.init();
+    const { error } = await this.client.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+    if (error) throw error;
+  },
+  async updatePassword(password) {
+    const { error } = await this.client.auth.updateUser({ password });
+    if (error) throw error;
   },
   async signOut() {
     if (this.client) await this.client.auth.signOut();
