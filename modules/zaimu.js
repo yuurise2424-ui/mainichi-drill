@@ -190,7 +190,7 @@
       }
       const m = M[p.t];
       return {
-        type: 'number', badges: badge,
+        type: 'number', calc: true, badges: badge,
         prompt: `<p class="zm-q">${esc(p.q)}</p>${sheets(m.sheet, [p.f])}`,
         answer: p.a, tol: p.tol, unit: p.unit,
         explain: `<div class="sec desc"><h4><span class="ms">functions</span>${esc(m.n)}</h4><p>${esc(m.f)} ＝ <b>${fmtV(p.a, m.d)}${m.u}</b></p></div>

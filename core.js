@@ -45,6 +45,8 @@ const DEFAULT_TASKS = [
   { id: 'y-card', mod: 'yougo', mode: 'flash', n: 10, on: true },
   { id: 'r-ab', mod: 'ryakugo', mode: 'ab2ja', n: 10, on: true },
   { id: 'z-mix', mod: 'zaimu', mode: 'mix', n: 3, on: true },
+  { id: 's-mix', mod: 'shikou', mode: 'mix', n: 2, on: true },
+  { id: 'b-def', mod: 'dokusho', mode: 'def', n: 5, on: true },
 ];
 const DEFAULT = {
   v: 1,
@@ -72,6 +74,13 @@ if (!S.since) S.since = today();
 // v1.1: 白ベースのポップなテーマへ一度だけ切り替える
 if (!S.popV) {
   S.popV = 1; S.set.theme = 'pop'; S.set.dark = 'light';
+  for (const d of DEFAULT_TASKS) if (!S.set.tasks.some(t => t.id === d.id)) S.set.tasks.push(structuredClone(d));
+  S.set.u = Date.now(); if (S.sync) S.sync.dirtySet = true;
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
+}
+// v1.2: 思考トレーニングと読書カードをメニューに足す
+if ((S.taskV || 0) < 2) {
+  S.taskV = 2;
   for (const d of DEFAULT_TASKS) if (!S.set.tasks.some(t => t.id === d.id)) S.set.tasks.push(structuredClone(d));
   S.set.u = Date.now(); if (S.sync) S.sync.dirtySet = true;
   try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
@@ -179,7 +188,8 @@ function buildCustomSRS(mod, mode, n, pickHow, filt) {
 
 /* ---------------- 記録の集計 ---------------- */
 const taskById = id => S.set.tasks.find(t => t.id === id);
-const activeTasks = () => S.set.tasks.filter(t => t.on && MD.mod(t.mod) && MD.modeOf(t.mod, t.mode));
+// 読書カードのように、まだ中身が届いていない科目は数えない
+const activeTasks = () => S.set.tasks.filter(t => t.on && MD.mod(t.mod) && MD.modeOf(t.mod, t.mode) && (MD.mod(t.mod).kind !== 'srs' || MD.mod(t.mod).items().length));
 function sessionsOn(day) { return S.ses.filter(s => s.day === day); }
 /** その日にタスクで答えた数（初回の解答のみ） */
 function taskDone(task, day = today()) {
@@ -283,6 +293,7 @@ const Sync = {
   async signOut() {
     if (this.client) await this.client.auth.signOut();
     this.user = null; this.setStatus('off');
+    window.mdBooksClear?.();
   },
   soon(ms = 2500) {
     if (!this.user) return;
@@ -369,6 +380,14 @@ const Sync = {
     if (e3) throw e3;
     if (st?.data && (st.data.u || 0) > (S.set.u || 0)) { S.set = merge(structuredClone(DEFAULT.set), st.data); changed = true; }
     else if (!st || (S.set.u || 0) > (st.data?.u || 0)) S.sync.dirtySet = true;
+    // 読書カード（本人しか読めない表）。表がなくても同期は止めない
+    try {
+      const { data: bk, error: e4 } = await c.from('md_books').select('data').range(0, 1999);
+      if (!e4 && bk) {
+        const list = bk.map(r => r.data).sort((a, b) => a.id < b.id ? -1 : 1);
+        if (JSON.stringify(list) !== (localStorage.getItem('mainichi-drill-books') || '[]')) { window.mdBooksSave?.(list); changed = true; }
+      }
+    } catch (e) { console.warn(e); }
     save();
     if (Object.keys(S.sync.dirtyP).length || Object.keys(S.sync.dirtyS).length || S.sync.dirtySet) await this.push();
     if (changed) document.dispatchEvent(new CustomEvent('md:synced'));
@@ -376,3 +395,29 @@ const Sync = {
 };
 addEventListener('online', () => Sync.run(false));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') Sync.run(false); });
+
+/* ---------------- 大きな数（万・億）と、フェルミ推定の計算 ---------------- */
+function fmtBig(v) {
+  if (v == null || !isFinite(v)) return '—';
+  const a = Math.abs(v), r = x => +x.toPrecision(3);
+  if (a >= 1e8) return r(v / 1e8).toLocaleString('ja-JP') + '億';
+  if (a >= 1e4) return r(v / 1e4).toLocaleString('ja-JP') + '万';
+  return r(v).toLocaleString('ja-JP');
+}
+// 「1.2億」「3万」「1,000」「0.6」「60%」を数にする
+function parseJa(s) {
+  s = String(s || '').replace(/[,，\s]/g, '').replace(/[０-９．]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  if (!s) return NaN;
+  let m = 1;
+  if (/%$/.test(s)) { m = 0.01; s = s.slice(0, -1); }
+  let v = 0, rest = s;
+  const oku = rest.match(/^([\d.]+)億(.*)$/); if (oku) { v += parseFloat(oku[1]) * 1e8; rest = oku[2]; }
+  const man = rest.match(/^([\d.]+)万(.*)$/); if (man) { v += parseFloat(man[1]) * 1e4; rest = man[2]; }
+  if (rest) { if (!/^[\d.]+$/.test(rest)) return NaN; v += parseFloat(rest); }
+  return v * m;
+}
+function fermiCalc(vals, f) {
+  let v = 1;
+  for (let i = 0; i < f.length; i++) { const x = vals[i]; if (!isFinite(x)) return NaN; v = f[i][3] ? v / x : v * x; }
+  return v;
+}

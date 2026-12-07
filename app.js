@@ -2,7 +2,7 @@
    毎日ドリル — 画面と出題
    ========================================================= */
 'use strict';
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 
 /* ---------------- 見た目 ---------------- */
 const mqDark = matchMedia('(prefers-color-scheme: dark)');
@@ -398,7 +398,7 @@ function showQ() {
     : m.kind === 'srs' && dueK(e.key) ? '<span class="badge"><span class="ms">history</span>復習</span>' : '';
   $('#sessPhase').innerHTML = `<span class="badge">${esc(SES.kind === 'daily' ? '今日のメニュー' : SES.kind === 'weak' ? '苦手の復習' : '自由に学習')}・${esc(modName(SES.mod, SES.mode))}</span>${tag}`;
   stopTimer();
-  ({ flash: renderFlash, choice: renderChoice, write: renderWrite, number: renderNumber })[curQ.type](curQ);
+  ({ flash: renderFlash, choice: renderChoice, write: renderWrite, number: renderNumber, fermi: renderFermi, think: renderThink })[curQ.type](curQ);
   if (curQ.speakFront && S.set.speak) setTimeout(() => window.mdSpeak?.(curQ.speakFront), 250);
 }
 function hideStages(show) {
@@ -457,7 +457,7 @@ addEventListener('pointerup', () => {
 function gradeSelf(g) {
   if (answered) return;
   if (curQ.type === 'flash' && !flipped) return;
-  if (curQ.type === 'write' && !flipped) return;
+  if ((curQ.type === 'write' || curQ.type === 'fermi' || curQ.type === 'think') && !flipped) return;
   answered = true;
   buzz(g === 'good' ? 12 : g === 'again' ? [20, 30, 20] : 8);
   recordAnswer(g);
@@ -580,18 +580,173 @@ function renderNumber(q) {
   qz.innerHTML = `<div class="prompt"><div class="q-meta">${q.badges || ''}<span class="badge timer"><span class="ms">timer</span><span id="tmr">0.0</span>秒</span></div>${q.prompt}</div>
     <div id="explain"></div>
     <div class="pad-dock"><div class="num-disp" id="numDisp"><span id="numVal" class="ph">答えを入力</span><small>${esc(q.unit)}</small></div>
-    <div class="keypad" id="keypad">${['7', '8', '9', '4', '5', '6', '1', '2', '3', q.neg ? '−' : '00', '0', '.'].map(k => `<button class="key ripple" data-k="${k}">${k}</button>`).join('')}
+    ${q.calc ? calcPadHTML() : `<div class="keypad" id="keypad">${['7', '8', '9', '4', '5', '6', '1', '2', '3', q.neg ? '−' : '00', '0', '.'].map(k => `<button class="key ripple" data-k="${k}">${k}</button>`).join('')}
       <button class="key fn ripple" data-k="bs" aria-label="1文字消す"><span class="ms">backspace</span></button>
-      <button class="key ok ripple" data-k="ok"><span class="ms">keyboard_return</span>決定</button></div></div>`;
+      <button class="key ok ripple" data-k="ok"><span class="ms">keyboard_return</span>決定</button></div>`}</div>`;
   $('#sessActions').innerHTML = '';
   const t0 = Date.now();
   timerId = setInterval(() => { const el = $('#tmr'); if (el) el.textContent = ((Date.now() - t0) / 1000).toFixed(1); }, 100);
   $('#keypad').onclick = e => { const b = e.target.closest('[data-k]'); if (b) numKey(b.dataset.k); };
+  if (q.calc) calcShow();
+}
+/* --- 思考トレーニング（フェルミ推定・書く問題）とClaude連携 --- */
+function openClaude(text) {
+  try { navigator.clipboard?.writeText(text); } catch (e) { }
+  const url = 'https://claude.ai/new?q=' + encodeURIComponent(text);
+  window.open(url.length < 14000 ? url : 'https://claude.ai/new', '_blank', 'noopener');
+  snack('依頼文をコピーしました。入っていなければ貼り付けて送信してください', 5000);
+}
+function claudeBtnHTML() { return `<button class="btn claude ripple" id="btnClaude"><span class="ms">forum</span>Claudeで添削してもらう</button>`; }
+function noteThink(text) {
+  const e = curE(); if (!SES.th) SES.th = [];
+  SES.th = SES.th.filter(t => t.id !== e.id); SES.th.push({ id: e.id, a: String(text).slice(0, 1500) });
+}
+const thinkGrade = () => gradeButtons('お手本と離れていた', '半分くらい', 'お手本に近い', ['もう一度', 'まあまあ', 'できた']);
+
+let fm = null;
+function renderFermi(q) {
+  hideStages('quiz');
+  const x = q.item;
+  fm = { split: null, vals: [], own: false };
+  const qz = $('#quiz'); qz.scrollTop = 0;
+  const fx = s => s.f.map((f, i) => `${i ? `<i>${f[3] ? '÷' : '×'}</i>` : ''}${esc(f[0])}`).join('');
+  qz.innerHTML = `<div class="prompt"><div class="q-meta">${q.badges}</div><p class="q-desc" style="text-align:left">${esc(x.q)}</p>
+      <p class="hint">分け方を1つ選んで、それぞれの数字を入れよう（「1.2億」「3万」「60%」でもOK）</p></div>
+    <div class="fm-splits" id="fmSplits">${x.splits.map((s, i) => `<button class="fm-split ripple" data-i="${i}"><b>${esc(s.n)}</b><span>${fx(s)}</span></button>`).join('')}
+      <button class="fm-split own ripple" data-i="own"><b>自分で分ける</b><span>自分で式を考えて、答えだけ入れる</span></button></div>
+    <div id="fmWork"></div><div id="explain"></div>`;
+  $('#fmSplits').onclick = e => { const b = e.target.closest('.fm-split'); if (b && !flipped) pickSplit(b.dataset.i); };
+  $('#sessActions').innerHTML = `<button class="btn tonal big ripple" id="btnFmCheck" disabled><span class="ms">fact_check</span>答え合わせ</button>`;
+  $('#btnFmCheck').onclick = revealFermi;
+}
+function pickSplit(i) {
+  const x = curQ.item;
+  $$('#fmSplits .fm-split').forEach(b => b.classList.toggle('on', b.dataset.i === String(i)));
+  fm.own = i === 'own'; fm.split = fm.own ? null : x.splits[+i];
+  if (fm.own) {
+    $('#fmWork').innerHTML = `<div class="fm-work"><label class="fm-lab">式と考え方</label><textarea id="fmOwnTxt" rows="4" placeholder="例）人口 1.2億 × 使う人の割合 … ÷ …"></textarea>
+      <label class="fm-lab">答え（${esc(x.unit)}）</label><input id="fmOwnVal" inputmode="decimal" placeholder="例 5万"><p class="fm-res" id="fmRes"></p></div>`;
+    $('#fmOwnVal').oninput = fmUpdate;
+  } else {
+    fm.vals = fm.split.f.map(() => NaN);
+    $('#fmWork').innerHTML = `<div class="fm-work">${fm.split.f.map((f, j) => `
+      ${j ? `<div class="fm-op">${f[3] ? '÷' : '×'}</div>` : ''}
+      <label class="fm-row"><span class="fm-name">${esc(f[0])}</span><input data-j="${j}" inputmode="decimal" autocomplete="off" placeholder="?"><span class="fm-u">${esc(f[2] || '')}</span></label>`).join('')}
+      <p class="fm-res" id="fmRes">＝ ?</p></div>`;
+    $$('#fmWork input').forEach(inp => inp.oninput = () => { fm.vals[+inp.dataset.j] = parseJa(inp.value); fmUpdate(); });
+  }
+  setTimeout(() => $('#fmWork').scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 80);
+  fmUpdate();
+}
+function fmResult() { return fm.own ? parseJa($('#fmOwnVal')?.value) : fermiCalc(fm.vals, fm.split.f); }
+function fmUpdate() {
+  const v = fmResult(), u = curQ.item.unit;
+  $('#fmRes').innerHTML = isFinite(v) ? `＝ <b>${fmtBig(v)}</b>${esc(u)}` : fm.own ? '' : '＝ ?';
+  $('#btnFmCheck').disabled = !isFinite(v);
+}
+function revealFermi() {
+  if (answered || flipped) return;
+  const x = curQ.item, v = fmResult();
+  if (!isFinite(v)) return;
+  flipped = true; buzz(8);
+  const r = v / x.ref, k = Math.max(r, 1 / r);
+  const [cls, msg] = k <= 1.5 ? ['ok', 'ほぼぴったり！'] : k <= 3 ? ['ok', 'いい線！'] : k <= 10 ? ['mid', '桁はだいたい合っている'] : ['ng', '桁がずれた。どの数字がずれたか見てみよう'];
+  const rTxt = r >= 1 ? `お手本の ${r.toFixed(1)}倍` : `お手本の ${(1 / r).toFixed(1)}分の1`;
+  let mine;
+  if (fm.own) mine = `自分で考えた式：${$('#fmOwnTxt').value.trim() || '（未記入）'}\n答え：${fmtBig(v)}${x.unit}`;
+  else mine = `分け方：${fm.split.n}\n` + fm.split.f.map((f, j) => `${j ? (f[3] ? '÷ ' : '× ') : ''}${f[0]}：${fmtBig(fm.vals[j])}${f[2]}`).join('\n') + `\n答え：${fmtBig(v)}${x.unit}`;
+  noteThink(`${x.q}\n${mine}`);
+  $$('#fmWork input, #fmWork textarea').forEach(i => i.readOnly = true);
+  const mineTable = fm.own ? '' : `<table class="fm-cmp"><tr><th></th><th>あなた</th><th>お手本</th></tr>${fm.split.f.map((f, j) => {
+    const a = fm.vals[j], b = f[1], kk = Math.max(a / b, b / a);
+    return `<tr class="${kk > 2.5 ? 'off' : ''}"><td>${esc(f[0])}</td><td>${fmtBig(a)}</td><td>${fmtBig(b)}${esc(f[2] || '')}</td></tr>`;
+  }).join('')}</table>`;
+  const others = x.splits.filter(s => s !== fm.split).map(s => `<li><b>${esc(s.n)}</b><br>${s.f.map((f, j) => `${j ? (f[3] ? ' ÷ ' : ' × ') : ''}${esc(f[0])} ${fmtBig(f[1])}`).join('')} ＝ 約${fmtBig(fermiCalc(s.f.map(f => f[1]), s.f))}${esc(x.unit)}</li>`).join('');
+  $('#explain').innerHTML = `<div class="explain">
+    <div class="verdict ${cls === 'ng' ? 'ng' : 'ok'} ${cls}"><span class="ms">${cls === 'ng' ? 'error' : 'flag'}</span>${msg}<span class="v-time">${rTxt}</span></div>
+    <div class="sec desc" style="margin-top:12px"><h4><span class="ms">flag</span>答えの目安</h4><p><b>${fmtBig(x.ref)}${esc(x.unit)}</b>　${esc(x.refNote)}</p></div>
+    ${mineTable ? `<div class="sec ov"><h4><span class="ms">compare_arrows</span>数字の置き方（色つき＝大きくずれた）</h4>${mineTable}</div>` : ''}
+    <div class="sec ov"><h4><span class="ms">alt_route</span>${fm.own ? 'お手本の分け方' : 'ほかの分け方'}</h4><ul class="fm-others">${others || '<li>—</li>'}</ul></div>
+    <div class="sec desc"><h4><span class="ms">lightbulb</span>コツ</h4><p>${esc(x.tip)}</p></div>
+    ${claudeBtnHTML()}</div>`;
+  $('#btnClaude').onclick = () => openClaude(curQ.claude(mine));
+  thinkGrade();
+  setTimeout(() => { const q = $('#quiz'), ex = $('#explain .explain'); if (q && ex) q.scrollTo({ top: ex.getBoundingClientRect().top - q.getBoundingClientRect().top + q.scrollTop - 12, behavior: 'smooth' }); }, 200);
+}
+
+function renderThink(q) {
+  hideStages('quiz');
+  const qz = $('#quiz'); qz.scrollTop = 0;
+  qz.innerHTML = `<div class="prompt"><div class="q-meta">${q.badges}</div>${q.prompt}</div>
+    <textarea class="think-in" id="thinkIn" rows="7" placeholder="${esc(q.placeholder)}"></textarea>
+    <div id="explain"></div>`;
+  $('#sessActions').innerHTML = `<button class="btn tonal big ripple" id="btnThink"><span class="ms">visibility</span>お手本を見る</button>`;
+  $('#btnThink').onclick = revealThink;
+}
+function revealThink() {
+  if (answered || flipped) return;
+  flipped = true; buzz(8);
+  const mine = $('#thinkIn').value.trim();
+  $('#thinkIn').readOnly = true;
+  if (mine) noteThink(`${curQ.item.q}\n${mine}`);
+  $('#explain').innerHTML = `<div class="explain">
+    <div class="sec desc"><h4><span class="ms">lightbulb</span>${esc(curQ.modelTitle || 'お手本の一例')}</h4><p style="white-space:pre-wrap">${esc(curQ.model)}</p></div>
+    <div class="sec ov"><h4><span class="ms">checklist</span>見直すポイント</h4><ul class="chk">${curQ.points.map(p => `<li>${esc(p)}</li>`).join('')}</ul></div>
+    ${claudeBtnHTML()}
+    ${mine ? '' : '<p class="hint" style="margin-top:8px">書かなくても見られますが、一言でも書くと力がつきます。</p>'}</div>`;
+  $('#btnClaude').onclick = () => openClaude(curQ.claude(mine));
+  thinkGrade();
+  setTimeout(() => { const q = $('#quiz'), ex = $('#explain .explain'); if (q && ex) q.scrollTo({ top: ex.getBoundingClientRect().top - q.getBoundingClientRect().top + q.scrollTop - 12, behavior: 'smooth' }); }, 200);
+}
+
+/* --- 電卓つきテンキー（財務諸表など） ---
+   式をそのまま打てる。決定を押すと計算した結果を答えにする。 */
+function calcPadHTML() {
+  const k = (v, cls = '', lab = v) => `<button class="key ${cls} ripple" data-k="${v}">${lab}</button>`;
+  return `<div class="keypad calc" id="keypad">
+    ${k('C', 'fn')}${k('(', 'op')}${k(')', 'op')}${k('÷', 'op')}
+    ${k('7')}${k('8')}${k('9')}${k('×', 'op')}
+    ${k('4')}${k('5')}${k('6')}${k('−', 'op')}
+    ${k('1')}${k('2')}${k('3')}${k('+', 'op')}
+    ${k('0')}${k('.')}${k('bs', 'fn', '<span class="ms">backspace</span>')}
+    <button class="key ok ripple" data-k="ok" style="grid-column:auto"><span class="ms">keyboard_return</span>決定</button></div>`;
+}
+// 四則と括弧だけを読む小さな計算機（eval は使わない）
+function calcEval(src) {
+  const s = src.replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-');
+  let i = 0;
+  const peek = () => s[i];
+  function num() {
+    if (peek() === '(') { i++; const v = expr(); if (peek() === ')') i++; return v; }
+    if (peek() === '-') { i++; return -num(); }
+    const m = /^\d*\.?\d+|^\d+\.?/.exec(s.slice(i)); if (!m) throw 0;
+    i += m[0].length; return parseFloat(m[0]);
+  }
+  function term() { let v = num(); while (peek() === '*' || peek() === '/') { const o = s[i++]; const r = num(); v = o === '*' ? v * r : v / r; } return v; }
+  function expr() { let v = term(); while (peek() === '+' || peek() === '-') { const o = s[i++]; const r = term(); v = o === '+' ? v + r : v - r; } return v; }
+  const v = expr(); if (i < s.length || !isFinite(v)) throw 0; return v;
+}
+function calcShow() {
+  const v = $('#numVal');
+  if (!numBuf) { v.innerHTML = '式も打てます（例 174÷810×100）'; v.classList.add('ph'); return; }
+  v.classList.remove('ph');
+  let r = ''; try { const x = calcEval(numBuf.replace(/[+\-−×÷(]+$/, '')); if (/[+−×÷()]/.test(numBuf.slice(1))) r = `<span class="calc-res">= ${fmtN(Math.round(x * 1000) / 1000)}</span>`; } catch (e) { }
+  v.innerHTML = `<span class="calc-expr">${esc(numBuf)}</span>${r}`;
+}
+function calcKey(k) {
+  if (k === 'C') numBuf = '';
+  else if (k === 'bs') numBuf = numBuf.slice(0, -1);
+  else if (k === '-' ) numBuf += '−';
+  else if (k === '*') numBuf += '×';
+  else if (k === '/') numBuf += '÷';
+  else if (numBuf.length < 40) numBuf += k;
+  calcShow();
 }
 function numKey(k) {
   if (answered) { if (k === 'ok') nextQ(); return; }
   buzz(4);
   if (k === 'ok') return submitNumber();
+  if (curQ.calc) return calcKey(k);
   if (k === 'bs') numBuf = numBuf.slice(0, -1);
   else if (k === '−' || k === '-') numBuf = numBuf.startsWith('-') ? numBuf.slice(1) : '-' + numBuf;
   else if (k === '.') { if (!numBuf.includes('.')) numBuf += numBuf.replace('-', '') ? '.' : '0.'; }
@@ -608,8 +763,13 @@ function numKey(k) {
 }
 function submitNumber() {
   if (!numBuf || numBuf === '-') { $('#numDisp').classList.remove('shake'); void $('#numDisp').offsetWidth; $('#numDisp').classList.add('shake'); return; }
+  let v;
+  if (curQ.calc) {
+    try { v = calcEval(numBuf); } catch (e) { $('#numDisp').classList.remove('shake'); void $('#numDisp').offsetWidth; $('#numDisp').classList.add('shake'); snack('式が正しくありません'); return; }
+    v = Math.round(v * 1000) / 1000;
+    $('#numVal').innerHTML = `<span class="calc-expr">${esc(numBuf)}</span><span class="calc-res">= ${fmtN(v)}</span>`;
+  } else v = parseFloat(numBuf);
   stopTimer();
-  const v = parseFloat(numBuf);
   const ok = Math.abs(v - curQ.answer) <= Math.max(curQ.tol, 1e-6);
   const sec = ((Date.now() - shownAt) / 1000).toFixed(1);
   $('#numDisp').classList.add(ok ? 'right' : 'wrong');
@@ -627,6 +787,8 @@ addEventListener('keydown', e => {
     if (/^[0-9]$/.test(e.key)) numKey(e.key);
     else if (e.key === '.') numKey('.');
     else if (e.key === '-') numKey('-');
+    else if (curQ.calc && /^[+*/()]$/.test(e.key)) numKey(e.key);
+    else if (curQ.calc && e.key === 'Escape') numKey('C');
     else if (e.key === 'Backspace') numKey('bs');
     else if (e.key === 'Enter') numKey('ok');
     else return;
@@ -720,6 +882,7 @@ function finishSession() {
   if (n) {
     rec = { id: ses.id, day: t, at: Date.now(), mod: ses.mod, mode: ses.mode, kind: ses.kind, task: ses.task, n, ok, ms: ses.ms, nw: ses.nw, miss: missed.slice(0, 60), pts: ses.pts != null ? ses.pts : ok * 10, best: ses.best || 0 };
     if (Object.keys(ses.ty).length) rec.ty = ses.ty;
+    if (ses.th?.length) rec.th = ses.th.slice(0, 20);
     if (m.kind === 'gen') rec.missQ = ses.queue.filter(e => missed.includes(e.key)).slice(0, 30).map(e => e.item);
     S.ses.unshift(rec);
     if (!wasMet && dayStat(t).met) rec.allDone = true;

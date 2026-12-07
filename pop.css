@@ -205,3 +205,58 @@ body{font-weight:500}
 /* 2期比較の表は横に並べると狭いので縦に積む */
 .fs:has(th){grid-template-columns:1fr}
 .fs-box td:first-child{white-space:nowrap}
+
+/* 電卓つきテンキー */
+.keypad.calc{grid-template-columns:repeat(4,1fr);gap:6px}
+.keypad.calc .key{height:46px;min-height:46px;font-size:20px}
+.keypad.calc .key.op{background:color-mix(in srgb,var(--tone-zm) 16%,var(--md-surface));color:color-mix(in srgb,var(--tone-zm) 55%,var(--md-on-surface));border-color:transparent}
+.keypad.calc .key.ok{font-size:15px;gap:4px;padding:0 4px}
+.pad-dock .num-disp:has(.calc-expr){flex-direction:column;align-items:flex-end;justify-content:center;gap:0}
+#numVal .calc-expr{display:block;font-size:20px;word-break:break-all;text-align:right}
+#numVal .calc-res{display:block;font-size:15px;color:var(--md-primary);text-align:right}
+#numVal.ph{font-size:13px}
+
+/* 思考トレーニング・読書カード */
+:root{--tone-sk:#6366f1;--tone-dk:#84cc16}
+:root[data-dark="1"]{--tone-sk:#a5b4fc;--tone-dk:#bef264}
+.tone-sk{--tc:var(--tone-sk)}.tone-dk{--tc:var(--tone-dk)}
+.badge.sk{background:color-mix(in srgb,var(--tone-sk) 16%,var(--md-surface));color:color-mix(in srgb,var(--tone-sk) 60%,var(--md-on-surface))}
+.badge.dk{background:color-mix(in srgb,var(--tone-dk) 22%,var(--md-surface));color:color-mix(in srgb,var(--tone-dk) 40%,var(--md-on-surface))}
+.fm-splits{display:flex;flex-direction:column;gap:8px;margin:8px 0}
+.fm-split{display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:left;padding:12px 14px;border-radius:18px;border:2px solid var(--md-outline-variant);background:var(--md-surface);color:var(--md-on-surface);font:inherit;cursor:pointer;box-shadow:0 3px 0 var(--md-outline-variant);transition:border-color .15s,background .15s}
+.fm-split b{font-size:14px}
+.fm-split span{font-size:12.5px;color:var(--md-on-surface-variant);line-height:1.6}
+.fm-split span i{font-style:normal;font-weight:800;color:var(--tone-sk);margin:0 4px}
+.fm-split.on{border-color:var(--tone-sk);background:color-mix(in srgb,var(--tone-sk) 10%,var(--md-surface));box-shadow:0 3px 0 color-mix(in srgb,var(--tone-sk) 50%,transparent)}
+.fm-split.own{border-style:dashed;box-shadow:none}
+.fm-work{margin:4px 0 8px;padding:14px;border-radius:20px;background:var(--md-surface-container-low);border:2px solid var(--md-outline-variant)}
+.fm-row{display:grid;grid-template-columns:1fr 110px auto;align-items:center;gap:8px}
+.fm-name{font-size:13.5px;font-weight:700;line-height:1.4}
+.fm-u{font-size:12px;color:var(--md-on-surface-variant);min-width:2em}
+.fm-work input,.fm-work textarea,.think-in{width:100%;box-sizing:border-box;font:inherit;font-size:16px;padding:10px 12px;border-radius:14px;border:2px solid var(--md-outline-variant);background:var(--md-surface);color:var(--md-on-surface);outline:none}
+.fm-work input{text-align:right;font-weight:700}
+.fm-work input:focus,.fm-work textarea:focus,.think-in:focus{border-color:var(--tone-sk)}
+.fm-op{font-weight:800;color:var(--tone-sk);padding:2px 0 2px 4px}
+.fm-lab{display:block;font-size:13px;font-weight:700;margin:6px 0 4px}
+.fm-res{margin:10px 0 0;text-align:right;font-size:15px}
+.fm-res b{font-size:24px;color:var(--tone-sk)}
+.verdict.mid{background:color-mix(in srgb,#f59e0b 20%,var(--md-surface));color:#7a4a00}
+.fm-cmp{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+.fm-cmp th{font-size:11px;text-align:right;color:var(--md-on-surface-variant);padding:4px}
+.fm-cmp td{padding:6px 4px;border-top:1px solid var(--md-outline-variant)}
+.fm-cmp td:not(:first-child){text-align:right;white-space:nowrap}
+.fm-cmp tr.off td{background:color-mix(in srgb,#f59e0b 16%,var(--md-surface))}
+.fm-others{margin:0;padding-left:18px;font-size:13px;line-height:1.7}
+.fm-others li{margin-bottom:6px}
+.think-in{min-height:150px;resize:vertical;line-height:1.6;margin:4px 0 8px}
+.chk{margin:0;padding-left:0;list-style:none;font-size:13.5px;line-height:1.6}
+.chk li{position:relative;padding-left:24px;margin-bottom:4px}
+.chk li::before{content:"check_box_outline_blank";font-family:"Material Symbols Rounded";position:absolute;left:0;top:0;font-size:18px;color:var(--tone-sk)}
+.btn.claude{width:100%;margin-top:12px;background:#d97757;color:#fff;box-shadow:0 4px 0 #a9553a;border-radius:999px;min-height:48px;font-weight:800}
+.btn.claude:active{transform:translateY(2px);box-shadow:0 2px 0 #a9553a}
+/* 出題中などは、後ろの画面がいっしょにスクロールしないようにする */
+html:has(.layer.open){overflow:hidden}
+.quiz,.face{overscroll-behavior:contain}
+.sess-phase{flex-wrap:nowrap;overflow:hidden}
+.sess-phase .badge{white-space:nowrap;flex-shrink:0}
+.sess-phase .badge:first-child{flex-shrink:1;min-width:0;overflow:hidden}
