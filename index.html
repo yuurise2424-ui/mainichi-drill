@@ -49,6 +49,16 @@
       <button class="fab extended ripple" id="fabStart"><span class="ms">play_arrow</span><span class="fab-label" id="fabLabel">開始</span></button>
     </section>
 
+    <!-- 復習 -->
+    <section class="screen" id="review" data-tab="review">
+      <header class="topbar large">
+        <div class="topbar-row"><span class="topbar-spacer"></span></div>
+        <h1 class="headline">復習</h1>
+        <p class="greet">期限が来た問題と、苦手な問題をまとめて解く</p>
+      </header>
+      <div class="content" id="reviewContent"></div>
+    </section>
+
     <!-- 記録 -->
     <section class="screen" id="stats" data-tab="stats">
       <header class="topbar large">
@@ -72,6 +82,7 @@
   <nav class="navbar" id="navbar" aria-label="メイン">
     <button class="nav-item active" data-go="home"><span class="nav-ind"><span class="ms">today</span></span><span class="nav-label">今日</span></button>
     <button class="nav-item" data-go="study"><span class="nav-ind"><span class="ms">school</span></span><span class="nav-label">学習</span></button>
+    <button class="nav-item" data-go="review"><span class="nav-ind"><span class="ms">replay</span><span class="nav-badge" id="revBadge" hidden></span></span><span class="nav-label">復習</span></button>
     <button class="nav-item" data-go="stats"><span class="nav-ind"><span class="ms">insights</span></span><span class="nav-label">記録</span></button>
     <button class="nav-item" data-go="settings"><span class="nav-ind"><span class="ms">settings</span></span><span class="nav-label">設定</span></button>
   </nav>

@@ -2,7 +2,7 @@
    毎日ドリル — 画面と出題
    ========================================================= */
 'use strict';
-const VERSION = '1.4.1';
+const VERSION = '1.5.0';
 
 /* ---------------- 見た目 ---------------- */
 const mqDark = matchMedia('(prefers-color-scheme: dark)');
@@ -84,7 +84,7 @@ function hideLayer(id) {
 
 /* ---------------- タブ ---------------- */
 let tab = 'home';
-const RENDER = { home: () => renderHome(), study: () => renderStudy(), stats: () => renderStats(), settings: () => renderSettings() };
+const RENDER = { home: () => renderHome(), study: () => renderStudy(), review: () => renderReview(), stats: () => renderStats(), settings: () => renderSettings() };
 function go(t, instant) {
   if (t === tab && !instant) { scrollTo({ top: 0, behavior: 'smooth' }); return; }
   tab = t;
@@ -93,8 +93,9 @@ function go(t, instant) {
   $$('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.go === t));
   scrollTo(0, 0);
   RENDER[t]();
+  updateRevBadge();
 }
-const renderCurrentTab = () => RENDER[tab]();
+const renderCurrentTab = () => { RENDER[tab](); updateRevBadge(); };
 $('#navbar').addEventListener('click', e => { const b = e.target.closest('.nav-item'); if (b) { buzz(5); go(b.dataset.go); } });
 let lastY = 0;
 addEventListener('scroll', () => {
@@ -429,12 +430,13 @@ function showQ() {
     : e.review ? '<span class="badge err"><span class="ms">history</span>前に間違えた問題</span>'
     : m.kind === 'srs' && !(st && st.s) ? '<span class="badge new"><span class="ms">fiber_new</span>はじめて</span>'
     : m.kind === 'srs' && dueK(e.key) ? '<span class="badge"><span class="ms">history</span>復習</span>' : '';
-  $('#sessPhase').innerHTML = `<span class="badge">${esc(SES.kind === 'quick' ? '3分モード' : SES.kind === 'daily' ? '今日のメニュー' : SES.kind === 'weak' ? '苦手の復習' : '自由に学習')}・${esc(modName(SES.mod, SES.mode))}</span>${tag}`;
+  $('#sessPhase').innerHTML = `<span class="badge">${esc(SES.kind === 'quick' ? '3分モード' : SES.kind === 'daily' ? '今日のメニュー' : SES.kind === 'weak' ? '苦手の復習' : SES.kind === 'review' ? (SES.label || '復習') : '自由に学習')}・${esc(modName(SES.mod, SES.mode))}</span>${tag}`;
   stopTimer();
   ({ flash: renderFlash, choice: renderChoice, write: renderWrite, number: renderNumber, fermi: renderFermi, think: renderThink })[curQ.type](curQ);
   if (curQ.speakFront && S.set.speak) setTimeout(() => window.mdSpeak?.(curQ.speakFront), 250);
 }
 function hideStages(show) {
+  $('#session').classList.remove('writing');
   $('#flip').classList.toggle('show', show === 'flip');
   $('#quiz').classList.toggle('show', show === 'quiz');
   $('#quiz').className = 'quiz' + (show === 'quiz' ? ' show' : '');
@@ -538,6 +540,7 @@ let pad2 = null;
 function renderWrite(q) {
   hideStages('quiz');
   const qz = $('#quiz'); qz.scrollTop = 0;
+  $('#session').classList.add('writing');
   qz.innerHTML = `<div class="prompt"><div class="q-meta">${q.badges || ''}</div>${q.prompt}</div>
     <div class="wpad-wrap"><canvas class="wpad" id="wpad"></canvas><div class="wpad-ans" id="wpadAns"></div></div>
     <div class="wpad-tools"><button class="btn text small ripple" id="wUndo"><span class="ms">undo</span>1画もどす</button><button class="btn text small ripple" id="wClear"><span class="ms">ink_eraser</span>全部消す</button></div>
@@ -561,9 +564,18 @@ function revealWrite() {
 }
 function makePad(cv, cells) {
   const wrap = cv.parentElement;
-  const W = wrap.clientWidth;
-  const cell = Math.min(150, Math.floor(W / cells));
-  const H = cell, w = cell * cells;
+  // マスをなるべく大きく：横に並べる数を変えて、いちばん大きくなる並べ方を選ぶ（縦に並べることもある）
+  // 高さは、マスの上端から下のボタン（答え合わせ・1画もどす）までに収まる分
+  const top = wrap.getBoundingClientRect().top, foot = $('#sessActions')?.offsetHeight || 80;
+  const W = wrap.clientWidth, Hmax = Math.max(220, innerHeight - top - foot - 56);
+  let cols = cells, cell = 0;
+  for (let c = 1; c <= cells; c++) {
+    const rows = Math.ceil(cells / c), sz = Math.floor(Math.min(W / c, Hmax / rows, 280));
+    if (sz > cell) { cell = sz; cols = c; }
+  }
+  const rowsN = Math.ceil(cells / cols);
+  const H = cell * rowsN, w = cell * cols;
+  wrap.style.setProperty('--cols', cols);
   const dpr = devicePixelRatio || 1;
   cv.style.width = w + 'px'; cv.style.height = H + 'px';
   wrap.style.setProperty('--cell', cell + 'px');
@@ -576,11 +588,15 @@ function makePad(cv, cells) {
     ctx.clearRect(0, 0, w, H);
     ctx.strokeStyle = guide(); ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
     for (let i = 0; i < cells; i++) {
-      const x0 = i * cell;
-      ctx.beginPath(); ctx.moveTo(x0 + cell / 2, 6); ctx.lineTo(x0 + cell / 2, H - 6); ctx.moveTo(x0 + 6, H / 2); ctx.lineTo(x0 + cell - 6, H / 2); ctx.stroke();
+      const x0 = (i % cols) * cell, y0 = Math.floor(i / cols) * cell;
+      ctx.beginPath(); ctx.moveTo(x0 + cell / 2, y0 + 8); ctx.lineTo(x0 + cell / 2, y0 + cell - 8); ctx.moveTo(x0 + 8, y0 + cell / 2); ctx.lineTo(x0 + cell - 8, y0 + cell / 2); ctx.stroke();
     }
     ctx.setLineDash([]);
-    for (let i = 1; i < cells; i++) { ctx.beginPath(); ctx.moveTo(i * cell, 0); ctx.lineTo(i * cell, H); ctx.stroke(); }
+    for (let i = 0; i < cells; i++) {
+      const x0 = (i % cols) * cell, y0 = Math.floor(i / cols) * cell;
+      if (i % cols) { ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x0, y0 + cell); ctx.stroke(); }
+      if (y0) { ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x0 + cell, y0); ctx.stroke(); }
+    }
     ctx.strokeStyle = ink(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     for (const s of strokes) {
       if (!s.length) continue;
@@ -596,7 +612,10 @@ function makePad(cv, cells) {
     }
   }
   const pos = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, p: e.pressure || .5 }; };
-  cv.onpointerdown = e => { if (flipped) return; e.preventDefault(); cv.setPointerCapture(e.pointerId); cur = [pos(e)]; strokes.push(cur); draw(); };
+  // 長押しで文字が選ばれたり、コピーのメニューが出たりしないようにする
+  const noSel = e => e.preventDefault();
+  cv.oncontextmenu = noSel; wrap.onselectstart = noSel; cv.ontouchstart = e => { if (e.cancelable) e.preventDefault(); };
+  cv.onpointerdown = e => { if (flipped) return; e.preventDefault(); getSelection()?.removeAllRanges(); cv.setPointerCapture(e.pointerId); cur = [pos(e)]; strokes.push(cur); draw(); };
   cv.onpointermove = e => { if (!cur) return; e.preventDefault(); cur.push(pos(e)); draw(); };
   cv.onpointerup = cv.onpointercancel = () => { cur = null; };
   draw();
@@ -1034,18 +1053,20 @@ function finishQuick() {
   const groups = {};
   for (const k of Object.keys(ses.first)) { const mod = k.split(':')[0]; (groups[mod] || (groups[mod] = [])).push(k); }
   const all = Object.keys(ses.first), n = all.length, ok = all.filter(k => ses.first[k] !== 'again').length;
+  const isQuick = ses.kind === 'quick';
+  let ptsSum = 0;
   const rows = [];
   let first = true;
   for (const [mod, keys] of Object.entries(groups)) {
     const m = MD.mod(mod); if (!m) continue;
     const okN = keys.filter(k => ses.first[k] !== 'again').length;
-    const rec = { id: uid(), day: t, at: Date.now(), mod, mode: keyMod[keys[0]]?.mode || m.modes[0].id, kind: 'quick', task: null, quick: true,
+    const rec = { id: uid(), day: t, at: Date.now(), mod, mode: keyMod[keys[0]]?.mode || m.modes[0].id, kind: isQuick ? 'quick' : ses.kind, task: null, ...(isQuick ? { quick: true } : {}),
       n: keys.length, ok: okN, ms: Math.round(ses.ms * keys.length / Math.max(n, 1)), nw: 0, miss: keys.filter(k => ses.first[k] === 'again'),
       pts: Math.round((ses.pts || 0) * keys.length / Math.max(n, 1)), best: first ? (ses.best || 0) : 0 };
     if (mod === 'anzan' && Object.keys(ses.ty).length) rec.ty = ses.ty;
     if (first && ses.th?.length) rec.th = ses.th.slice(0, 20);
-    if (first && !wasDone) rec.pts += 30;
-    first = false;
+    if (isQuick && first && !wasDone) rec.pts += 30;
+    first = false; ptsSum += rec.pts;
     S.ses.unshift(rec); S.sync.dirtyS[rec.id] = 1;
     rows.push(`<div class="term-row"><span class="st ${okN === keys.length ? 'm' : 'w'}"></span><span class="txt"><b>${esc(m.name)}</b><span>${okN}/${keys.length} 正解</span></span></div>`);
   }
@@ -1053,9 +1074,20 @@ function finishQuick() {
   $('#combo')?.remove();
   S.active = null; SES = null; save(); Sync.soon(400);
   const lvAfter = levelInfo().lv, si = streakInfo();
-  const pts = S.ses.filter(r => r.day === t && r.quick && r.at >= Date.now() - 5000).reduce((a, r) => a + r.pts, 0);
+  const pts = ptsSum;
   const pct = n ? Math.round(ok / n * 100) : 0;
-  $('#resultWrap').innerHTML = `
+  $('#resultWrap').innerHTML = !isQuick ? `
+    <div class="res-badge"><span class="ms">replay</span></div>
+    <h2 class="res-title">${pct >= 80 ? 'しっかり定着！' : '復習おつかれさま！'}</h2>
+    <p class="res-sub">${esc(ses.label || '復習')}・${n}問</p>
+    <p class="res-score"><span id="resPct">0</span><small>%</small></p>
+    <div class="res-pts"><span class="ms">bolt</span>+${pts}pt</div>
+    ${lvAfter > lvBefore ? `<div class="lvup">レベルアップ！ Lv${lvBefore} → Lv${lvAfter}</div>` : ''}
+    ${questNewHTML(qBefore)}
+    <div class="res-actions">
+      <button class="btn filled ripple" id="resHome">閉じる</button>
+    </div>
+    <div class="res-list"><h3>科目ごと</h3><div class="set-group">${rows.join('')}</div></div>` : `
     <div class="res-badge gold"><span class="ms">timer</span></div>
     <h2 class="res-title">3分モード クリア！</h2>
     <p class="res-sub">${wasDone ? 'おかわり、えらい！' : '今日も連続記録がつながりました'}</p>
@@ -1076,7 +1108,7 @@ function finishQuick() {
   buzz([40, 60, 40]);
   confetti();
   $('#resHome').onclick = () => { closeLayers(1); renderCurrentTab(); };
-  $('#resQuick').onclick = () => { closeLayers(1); startQuick(); };
+  $('#resQuick')?.addEventListener('click', () => { closeLayers(1); startQuick(); });
 }
 
 /* --- クエスト --- */
@@ -1344,6 +1376,101 @@ function rowHTML(m, it, key, extra = '') {
   const st = statusK(key);
   const cls = { new: '', learn: 'l', master: 'm', weak: 'w' }[st];
   return `<button class="term-row ripple" data-mod="${m.id}" data-id="${esc(it.id)}"><span class="st ${cls}"></span><span class="txt"><b>${esc(m.label(it))}${extra ? ` <small class="mode-tag">${esc(extra)}</small>` : ''}</b><span>${esc(m.sub(it))}</span></span><span class="ms trail">chevron_right</span></button>`;
+}
+
+/* =========================================================
+   復習
+   ========================================================= */
+/** 科目・形式ごとの復習の集まり。同じ記録を共有する形式（英単語のカードと英→日など）は1つにまとめる */
+function reviewGroups() {
+  const t = today(), out = [];
+  for (const m of MD.mods) {
+    if (m.kind === 'srs') {
+      if (!m.items().length) continue;
+      const seenKeys = new Set();
+      for (const md of m.modes) {
+        const pool = entriesOf(m, md.id, m.pool(md.id, {})).filter(e => !seenKeys.has(e.key));
+        if (!pool.length) continue;
+        pool.forEach(e => seenKeys.add(e.key));
+        const due = pool.filter(e => dueK(e.key, t));
+        const weak = pool.filter(e => statusK(e.key) === 'weak');
+        if (!pool.some(e => seenK(e.key))) continue;
+        out.push({ m, mode: md.id, due, weak });
+      }
+      // 形式が1つにまとまる科目（用語など）は、科目名だけで出す
+      const it0 = m.items()[0];
+      if (new Set(m.modes.map(md => m.key(it0, md.id))).size === 1) out.filter(g => g.m === m).forEach(g => g.solo = true);
+    } else if (m.reviewCount) {
+      const n = m.reviewCount('mix');
+      const due = n ? m.generate('mix', n, {}, { reviewOnly: true }) : [];
+      out.push({ m, mode: 'mix', due, weak: [], gen: true });
+    }
+  }
+  return out;
+}
+function updateRevBadge() {
+  const b = $('#revBadge'); if (!b) return;
+  const n = reviewGroups().reduce((a, g) => a + g.due.length, 0);
+  b.hidden = !n; b.textContent = n > 99 ? '99+' : n;
+}
+const REV_MAX = 30;
+function startReview(groups, which, label) {
+  const q = [];
+  for (const g of groups) for (const e of (which === 'weak' ? g.weak : g.due)) q.push({ ...e, mod: g.m.id, mode: g.mode });
+  if (!q.length) { snack(which === 'weak' ? '苦手な問題はありません' : '今日の復習はありません'); return; }
+  // 期限の古いものから
+  q.sort((x, y) => (P(x.key)?.due || '').localeCompare(P(y.key)?.due || ''));
+  const queue = shuffle(q.slice(0, REV_MAX));
+  if (q.length > REV_MAX) snack(`${q.length}問のうち、まず${REV_MAX}問を出します`);
+  buzz(10);
+  startSession({ mod: queue[0].mod, mode: queue[0].mode, kind: 'review', queue, mix: true, label });
+}
+function renderReview() {
+  const gs = reviewGroups();
+  const dueN = gs.reduce((a, g) => a + g.due.length, 0), weakN = gs.reduce((a, g) => a + g.weak.length, 0);
+  const rows = gs.filter(g => g.due.length || g.weak.length).map((g, i) => `
+    <div class="set-item rev-row" data-i="${gs.indexOf(g)}">
+      <span class="lead tone-${g.m.tone}"><span class="ms">${MD.modeOf(g.m.id, g.mode)?.icon || g.m.icon}</span></span>
+      <div class="txt"><b>${esc(g.gen || g.solo ? g.m.name : modName(g.m.id, g.mode))}</b><span>${g.gen ? `間違えた問題 ${g.due.length}問` : `期限 ${g.due.length}・苦手 ${g.weak.length}`}</span></div>
+      <div class="rev-btns">
+        ${g.due.length ? `<button class="btn tonal small ripple" data-w="due">復習 ${g.due.length}</button>` : ''}
+        ${g.weak.length ? `<button class="btn text small ripple" data-w="weak">苦手 ${g.weak.length}</button>` : ''}
+      </div>
+    </div>`).join('');
+  // 最近まちがえた語（7日以内）
+  const since = addDays(today(), -6), idx = new Map();
+  for (const g of gs) if (!g.gen) for (const it of g.m.items()) idx.set(g.m.key(it, g.mode), { m: g.m, it, mode: g.mode });
+  const seen = new Set(), recent = [];
+  for (const r of S.ses) {
+    if (r.day < since) break;
+    for (const k of r.miss || []) { if (seen.has(k) || !idx.has(k)) continue; seen.add(k); recent.push(idx.get(k)); }
+    if (recent.length >= 30) break;
+  }
+  $('#reviewContent').innerHTML = `
+    <article class="card filled rev-hero">
+      <div class="rev-nums">
+        <div><b>${dueN}</b><span>今日の復習</span></div>
+        <div><b>${weakN}</b><span>苦手な問題</span></div>
+      </div>
+      <div class="rev-actions">
+        <button class="btn filled ripple" id="revAll" ${dueN ? '' : 'disabled'}><span class="ms">replay</span>まとめて復習${dueN ? `（${Math.min(dueN, REV_MAX)}問）` : ''}</button>
+        <button class="btn tonal ripple" id="revWeak" ${weakN ? '' : 'disabled'}><span class="ms">fitness_center</span>苦手を練習</button>
+      </div>
+      <p class="hint" style="margin:8px 0 0">${dueN ? '全科目の、復習の日が来た問題をまぜて出します（1回最大' + REV_MAX + '問）。' : '今日の復習はおわっています。苦手な問題の練習はいつでもできます。'}</p>
+    </article>
+    <h2 class="section-title">科目ごと</h2>
+    ${rows ? `<div class="set-group" id="revList">${rows}</div>` : '<p class="hint" style="margin:0 4px">まだ復習する問題はありません。今日のメニューを解くと、ここにたまっていきます。</p>'}
+    ${recent.length ? `<h2 class="section-title">最近まちがえた語（7日以内）</h2><div class="set-group" id="revRecent">${recent.map(x => rowHTML(x.m, x.it, x.m.key(x.it, x.mode), x.m.modes.length > 1 ? MD.modeOf(x.m.id, x.mode)?.name : '')).join('')}</div>` : ''}
+    <div class="fab-space"></div>`;
+  $('#revAll').onclick = () => startReview(gs, 'due', 'まとめて復習');
+  $('#revWeak').onclick = () => startReview(gs, 'weak', '苦手を練習');
+  $('#revList')?.addEventListener('click', e => {
+    const b = e.target.closest('[data-w]'); if (!b) return;
+    const g = gs[+b.closest('.rev-row').dataset.i];
+    startReview([g], b.dataset.w, b.dataset.w === 'weak' ? '苦手を練習' : '復習');
+  });
+  $('#revRecent')?.addEventListener('click', e => { const r = e.target.closest('.term-row[data-mod]'); if (r) openSheet(r.dataset.mod, r.dataset.id); });
+  updateRevBadge();
 }
 
 /* =========================================================
