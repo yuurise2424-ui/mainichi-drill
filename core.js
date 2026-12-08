@@ -175,12 +175,34 @@ function applyGrade(k, g, extra) {
 /** 決まった問題の科目：items と mode から [{key,item}] を作る */
 function entriesOf(mod, mode, items) { return items.map(it => ({ key: mod.key(it, mode), item: it })); }
 
-/** 今日のメニュー用：復習期限 → 新しい問題（並び順どおり）→ 足りなければ期限の近い順 */
+/** 同じ科目のほかの形式（読み⇔書き、英→日⇔日→英など）で、その語を最後に解いた時刻。なければ 0 */
+function lastOtherMode(mod, mode, it) {
+  const own = mod.key(it, mode);
+  let last = 0;
+  for (const m of mod.modes || []) {
+    const k = mod.key(it, m.id);
+    if (k !== own && S.p[k]?.last > last) last = S.p[k].last;
+  }
+  return last;
+}
+const dayStartMs = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
+/** 新しい問題の並べ方：ランダムにしてから、ほかの形式でまだ出ていない語を先に（出ていれば古い順） */
+function orderFresh(mod, mode, list) {
+  return shuffle(list).map(e => ({ e, o: lastOtherMode(mod, mode, e.item) })).sort((a, b) => a.o - b.o).map(x => x.e);
+}
+/** 今日ほかの形式で解いた語は、復習でも後ろに回す */
+function pushBackToday(mod, mode, list) {
+  const t0 = dayStartMs();
+  const a = [], b = [];
+  for (const e of list) (lastOtherMode(mod, mode, e.item) >= t0 ? b : a).push(e);
+  return a.concat(b);
+}
+/** 今日のメニュー用：復習期限 → 新しい問題（ランダム）→ 足りなければ期限の近い順 */
 function buildDailySRS(mod, mode, n) {
   const t = today();
   const all = entriesOf(mod, mode, mod.pool(mode, {}));
-  const due = all.filter(e => dueK(e.key, t)).sort((a, b) => P(a.key).due.localeCompare(P(b.key).due) || P(b.key).l - P(a.key).l);
-  const fresh = all.filter(e => !seenK(e.key));
+  const due = pushBackToday(mod, mode, all.filter(e => dueK(e.key, t)).sort((a, b) => P(a.key).due.localeCompare(P(b.key).due) || P(b.key).l - P(a.key).l));
+  const fresh = orderFresh(mod, mode, all.filter(e => !seenK(e.key)));
   let q = due.slice(0, n);
   if (q.length < n) q = q.concat(fresh.slice(0, n - q.length));
   if (q.length < n) {
@@ -207,13 +229,13 @@ function buildCustomSRS(mod, mode, n, pickHow, filt) {
     case 'random': q = shuffle(all).slice(0, n); break;
     case 'weak': q = shuffle(all).sort((a, b) => weakScoreK(b.key) - weakScoreK(a.key)).slice(0, n); break;
     case 'new': {
-      const un = all.filter(e => !seenK(e.key));
+      const un = orderFresh(mod, mode, all.filter(e => !seenK(e.key)));
       const rest = all.filter(e => seenK(e.key)).sort((a, b) => P(a.key).b - P(b.key).b);
       q = un.concat(rest).slice(0, n); break;
     }
     default: {
       const due = all.filter(e => dueK(e.key, t)).sort((a, b) => P(a.key).due.localeCompare(P(b.key).due));
-      const un = all.filter(e => !seenK(e.key));
+      const un = orderFresh(mod, mode, all.filter(e => !seenK(e.key)));
       const rest = all.filter(e => seenK(e.key) && !dueK(e.key, t)).sort((a, b) => (P(a.key).due || '').localeCompare(P(b.key).due || ''));
       q = due.concat(un, rest).slice(0, n);
     }
