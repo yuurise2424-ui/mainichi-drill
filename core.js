@@ -197,14 +197,17 @@ function pushBackToday(mod, mode, list) {
   for (const e of list) (lastOtherMode(mod, mode, e.item) >= t0 ? b : a).push(e);
   return a.concat(b);
 }
-/** 今日のメニュー用：復習期限 → 新しい問題（ランダム）→ 足りなければ期限の近い順 */
+/** 今日のメニュー用：新しい問題だけ（ランダム）。復習は「復習」タブと3分復習で。
+    新しい問題を全部やり終えたら、期限の近い順に出す */
 function buildDailySRS(mod, mode, n) {
   const t = today();
   const all = entriesOf(mod, mode, mod.pool(mode, {}));
-  const due = pushBackToday(mod, mode, all.filter(e => dueK(e.key, t)).sort((a, b) => P(a.key).due.localeCompare(P(b.key).due) || P(b.key).l - P(a.key).l));
   const fresh = orderFresh(mod, mode, all.filter(e => !seenK(e.key)));
-  let q = due.slice(0, n);
-  if (q.length < n) q = q.concat(fresh.slice(0, n - q.length));
+  let q = fresh.slice(0, n);
+  if (q.length < n) {
+    const due = pushBackToday(mod, mode, all.filter(e => dueK(e.key, t)).sort((a, b) => P(a.key).due.localeCompare(P(b.key).due)));
+    q = q.concat(due.slice(0, n - q.length));
+  }
   if (q.length < n) {
     const used = new Set(q.map(e => e.key));
     const rest = all.filter(e => !used.has(e.key)).sort((a, b) => (P(a.key)?.due || '').localeCompare(P(b.key)?.due || ''));
@@ -216,8 +219,9 @@ function dailyBreakdownSRS(mod, mode, n) {
   const t = today();
   const all = mod.pool(mode, {}).map(it => mod.key(it, mode));
   const due = all.filter(k => dueK(k, t)).length;
-  const r = Math.min(due, n);
-  return { review: r, fresh: n - r, dueTotal: due };
+  const fresh = all.filter(k => !seenK(k)).length;
+  const f = Math.min(fresh, n);
+  return { review: n - f, fresh: f, dueTotal: due };
 }
 /** 自由に学習用：pick = auto | random | weak | new */
 function buildCustomSRS(mod, mode, n, pickHow, filt) {
@@ -252,6 +256,8 @@ function sessionsOn(day) { return S.ses.filter(s => s.day === day); }
 function taskDone(task, day = today()) {
   let n = 0;
   for (const s of S.ses) if (s.day === day && s.task === task.id) n += s.n;
+  const a = S.active;
+  if (a && a.task === task.id && (a.day || day) === day) n += Object.keys(a.first || {}).length;
   return n;
 }
 function dayStat(day) {

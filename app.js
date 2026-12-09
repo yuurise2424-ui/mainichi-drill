@@ -2,7 +2,7 @@
    毎日ドリル — 画面と出題
    ========================================================= */
 'use strict';
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 
 /* ---------------- 見た目 ---------------- */
 const mqDark = matchMedia('(prefers-color-scheme: dark)');
@@ -157,10 +157,10 @@ function taskInfo(t) {
   if (done >= t.n) sub = `完了 ${Math.min(done, t.n)}/${t.n}${done > t.n ? `（+${done - t.n}）` : ''}`;
   else if (m.kind === 'srs') {
     const b = dailyBreakdownSRS(m, t.mode, t.n - done);
-    sub = `${done ? `${done}/${t.n}・` : ''}復習 ${b.review}・新しい ${b.fresh}`;
+    sub = `${done ? `${done}/${t.n}・` : ''}${b.fresh ? `新しい ${b.fresh}` : ''}${b.review ? `${b.fresh ? '・' : ''}復習 ${b.review}` : ''}`;
   } else {
     const r = m.reviewCount(t.mode);
-    sub = `${done ? `${done}/${t.n}・` : ''}${r ? `やり直し ${Math.min(r, Math.ceil((t.n - done) / 2))}・` : ''}自動で出題`;
+    sub = `${done ? `${done}/${t.n}・` : ''}自動で出題`;
   }
   return { m, done, sub, ok: done >= t.n };
 }
@@ -192,7 +192,7 @@ function renderHome() {
       <p class="hero-title">${allOk ? '今日はぜんぶ完了！' : tasks.length ? `あと ${left.length}メニュー` : 'メニューが空です'}</p>
       <p class="hero-sub">${allOk ? 'おかわりや苦手の復習もできます' : left.length ? `次は ${esc(modName(left[0].t.mod, left[0].t.mode))}` : '設定でメニューを追加'}</p>
       <p class="hero-pts"><span class="ms">bolt</span>今日 ${xpToday()}pt</p>
-      ${tasks.length ? `<div class="hero-btns"><button class="btn filled ripple" id="btnNextTask"><span class="ms">${allOk ? 'replay' : 'play_arrow'}</span>${allOk ? 'もう1セット' : doneN ? '続ける' : '始める'}</button><button class="btn quick ripple" id="btnQuick"><span class="ms">timer</span>3分モード</button></div>` : ''}
+      ${tasks.length ? `<div class="hero-btns"><button class="btn filled ripple" id="btnNextTask"><span class="ms">${allOk ? 'replay' : 'play_arrow'}</span>${allOk ? 'もう1セット' : doneN ? '続ける' : '始める'}</button><button class="btn quick ripple" id="btnQuick"><span class="ms">timer</span>3分モード</button><button class="btn quick ripple" id="btnQuickRev"><span class="ms">replay</span>3分復習</button></div>` : ''}
     </div>
   </article>
   <article class="card outlined streak">
@@ -228,6 +228,7 @@ function renderHome() {
   $('#btnNextTask')?.addEventListener('click', () => { buzz(8); const x = left[0] || infos[0]; startTask(x.t); });
   $('#btnResume')?.addEventListener('click', resumeSession);
   $('#btnQuick')?.addEventListener('click', () => { buzz(8); startQuick(); });
+  $('#btnQuickRev')?.addEventListener('click', () => { buzz(8); startQuickReview(); });
   $('#btnCharm')?.addEventListener('click', () => {
     buzz(6);
     dialog({ icon: 'shield', title: `お守り ${si.charms}/${si.charmMax}`,
@@ -264,7 +265,9 @@ function startTask(t) {
   const m = MD.mod(t.mod);
   const left = t.n - taskDone(t);
   const n = left > 0 ? left : t.n;
-  const queue = m.kind === 'srs' ? buildDailySRS(m, t.mode, n) : m.generate(t.mode, n, t.filt || {});
+  // 途中までやっていたら、その続きから
+  if (S.active && S.active.task === t.id && (S.active.day || today()) === today()) { resumeSession(); return; }
+  const queue = m.kind === 'srs' ? buildDailySRS(m, t.mode, n) : m.generate(t.mode, n, t.filt || {}, { review: false });
   if (!queue.length) { snack('出題できる問題がありません'); return; }
   startSession({ mod: t.mod, mode: t.mode, kind: 'daily', task: t.id, queue, filt: t.filt || {} });
 }
@@ -380,7 +383,9 @@ function startStudy() {
    ========================================================= */
 let SES = null, shownAt = 0, flipped = false, answered = false, curQ = null;
 function startSession({ mod, mode, kind, task, queue, filt, label, mix }) {
+  if (S.active && Object.keys(S.active.first || {}).length) flushPartial(S.active);
   SES = {
+    day: today(), t: Date.now(),
     id: uid(), mod, mode, kind, task: task || null, label: label || '', filt: filt || {}, mix: !!mix,
     queue: queue.map(e => {
       const mm = MD.mod(e.mod || mod);
@@ -392,6 +397,26 @@ function startSession({ mod, mode, kind, task, queue, filt, label, mix }) {
   };
   S.active = SES; save();
   openSession();
+}
+/** 途中でやめたセッションの、答えた分だけを記録に残す（連続記録やポイントがずれないように） */
+function flushPartial(ses) {
+  const keys = Object.keys(ses.first); if (!keys.length) return;
+  const groups = {};
+  for (const k of keys) { const e = ses.queue.find(x => x.key === k); const mod = e?.mod || ses.mod; (groups[mod] || (groups[mod] = [])).push(k); }
+  const nAll = keys.length, day = ses.day || today();
+  S.active = null;
+  const wasMet = dayStat(day).met;
+  let last = null;
+  for (const [mod, ks] of Object.entries(groups)) {
+    if (!MD.mod(mod)) continue;
+    const e0 = ses.queue.find(x => x.key === ks[0]);
+    const ok = ks.filter(k => ses.first[k] !== 'again').length;
+    const rec = { id: uid(), day, at: Date.now(), mod, mode: e0?.mode || ses.mode, kind: ses.kind === 'quick' ? 'free' : ses.kind, task: ses.mix ? null : ses.task, n: ks.length, ok,
+      ms: Math.round((ses.ms || 0) * ks.length / nAll), nw: ses.mix ? 0 : (ses.nw || 0), miss: ks.filter(k => ses.first[k] === 'again'), pts: Math.round((ses.pts || 0) * ks.length / nAll), best: 0, partial: true };
+    S.ses.unshift(rec); S.sync.dirtyS[rec.id] = 1; last = rec;
+  }
+  if (last && !wasMet && dayStat(day).met) last.allDone = true;
+  save(); Sync.soon(1500);
 }
 function resumeSession() { SES = S.active; if (!SES || !MD.mod(SES.mod)) { S.active = null; save(); renderHome(); return; } openSession(); }
 function openSession() {
@@ -685,12 +710,24 @@ function fmModelVal(x, name) { for (const s of x.splits) for (const f of s.f) if
 function renderFermi(q) {
   hideStages('quiz');
   const x = q.item;
-  fm = { toks: [], vals: [], step: 1, pal: fmPalette(x), cat: null, find: '' };
+  fm = { toks: [], vals: [], cur: 0, step: 1, pal: fmPalette(x), cat: null, find: '' };
   fm.cat = Object.keys(fm.pal)[0];
+  // アプリを閉じても、作りかけの式と数字は残す
+  const d = SES.fmd;
+  if (d && d.key === curE().key) {
+    fm.toks = d.toks || []; fm.vals = (d.vals || []).map(v => v == null ? NaN : v); fm.cur = Math.min(d.cur ?? fm.toks.length, fm.toks.length);
+    if (d.own?.length) fm.pal['自分で作った'] = d.own;
+  }
   const qz = $('#quiz'); qz.scrollTop = 0;
   qz.innerHTML = `<div class="prompt"><div class="q-meta">${q.badges}</div><p class="q-desc" style="text-align:left">${esc(x.q)}</p></div>
     <div id="fmBody"></div><div id="explain"></div>`;
-  fmStep1();
+  if (d && d.key === curE().key && d.step === 2 && !fmValid(fm.toks)) fmStep2(); else fmStep1();
+}
+let fmSaveT = null;
+function fmSaveDraft() {
+  if (!SES || !fm) return;
+  SES.fmd = { key: curE().key, toks: fm.toks, vals: fm.vals.map(v => isFinite(v) ? v : null), cur: fm.cur, step: fm.step, own: fm.pal['自分で作った'] || [] };
+  clearTimeout(fmSaveT); fmSaveT = setTimeout(save, 400);
 }
 /* ① 式を組み立てる */
 function fmValid(toks) {
@@ -721,7 +758,10 @@ function fmStep1() {
     <p class="fm-step"><b>1</b>要素と記号を選んで、式を組み立てよう</p>
     <div class="fm-formula" id="fmFormula"></div>
     <div class="fm-ops">${[...FM_OPS, '(', ')'].map(o => `<button class="key op ripple" data-op="${o}">${o}</button>`).join('')}
-      <button class="key fn ripple" data-act="bs" aria-label="1つ消す"><span class="ms">backspace</span></button></div>
+      <button class="key fn ripple" data-act="left" aria-label="カーソルを左へ"><span class="ms">chevron_left</span></button>
+      <button class="key fn ripple" data-act="right" aria-label="カーソルを右へ"><span class="ms">chevron_right</span></button>
+      <button class="key fn ripple" data-act="bs" aria-label="カーソルの前を1つ消す"><span class="ms">backspace</span></button></div>
+    <p class="hint fm-help">式の中の要素や記号をタップすると、消したり、その前後に入れたりできます</p>
     <p class="fm-err" id="fmErr"></p>
     <div class="fm-find"><span class="ms">search</span><input id="fmFind" placeholder="要素をさがす（例：割合、客数）"></div>
     <div class="fm-cats" id="fmCats">${cats.map(c => `<button class="chip" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}</div>
@@ -734,8 +774,15 @@ function fmStep1() {
     if (el) fmPush({ t: 'el', n: el.dataset.n, u: el.dataset.u });
     else if (op) fmPush({ t: 'op', v: op.dataset.op });
     else if (cat) { fm.cat = cat.dataset.cat; fm.find = ''; $('#fmFind').value = ''; fmPal(); }
-    else if (tok && fm.step === 1) { fm.toks.splice(+tok.dataset.i, 1); buzz(4); fmFormula(); }
-    else if (act) { fm.toks.pop(); buzz(4); fmFormula(); }
+    else if (tok && fm.step === 1) fmTokMenu(+tok.dataset.i);
+    else if (act) {
+      const k = act.dataset.act; buzz(4);
+      if (k === 'left') fm.cur = Math.max(0, fm.cur - 1);
+      else if (k === 'right') fm.cur = Math.min(fm.toks.length, fm.cur + 1);
+      else if (fm.cur > 0) { fm.toks.splice(fm.cur - 1, 1); fm.cur--; }
+      fmFormula();
+    }
+    else if (e.target.closest('#fmFormula') && fm.step === 1) { fm.cur = fm.toks.length; fmFormula(); }
     else if (e.target.closest('#fmOwnAdd')) {
       const n = $('#fmOwnN').value.trim(); if (!n) return;
       const u = $('#fmOwnU').value.trim();
@@ -752,9 +799,26 @@ function fmFormula() {
   const err = fmValid(fm.toks);
   const f = $('#fmFormula');
   f.classList.toggle('empty', !fm.toks.length); f.classList.remove('shake');
-  f.innerHTML = fm.toks.length ? fm.toks.map((t, i) => fmTokHTML(t, i)).join('') : '<span class="ph">ここに式ができます（タップした要素は消せます）</span>';
+  fm.cur = Math.max(0, Math.min(fm.cur, fm.toks.length));
+  const caret = '<span class="fm-caret" aria-hidden="true"></span>';
+  f.innerHTML = fm.toks.length
+    ? fm.toks.map((t, i) => (i === fm.cur ? caret : '') + fmTokHTML(t, i)).join('') + (fm.cur === fm.toks.length ? caret : '')
+    : '<span class="ph">ここに式ができます</span>';
   $('#fmErr').textContent = fm.toks.length ? err : '';
   $('#btnFmNext').disabled = !!err;
+  fmSaveDraft();
+}
+/** 式の中の要素をタップしたとき：消すか、その前後にカーソルを置くか */
+function fmTokMenu(i) {
+  const t = fm.toks[i]; if (!t) return;
+  buzz(4);
+  dialog({ icon: 'edit', title: `「${t.t === 'el' ? t.n : t.v}」`, body: 'どうしますか？', stack: true,
+    actions: [
+      { l: 'これを消す', primary: true, fn: () => { fm.toks.splice(i, 1); fm.vals.splice(i, 1); if (fm.cur > i) fm.cur--; buzz(4); fmFormula(); } },
+      { l: 'この前に入れる（カーソルを置く）', fn: () => { fm.cur = i; fmFormula(); } },
+      { l: 'この後ろに入れる（カーソルを置く）', fn: () => { fm.cur = i + 1; fmFormula(); } },
+      { l: 'やめる' },
+    ] });
 }
 function fmPal() {
   const q = fm.find.trim();
@@ -763,15 +827,14 @@ function fmPal() {
   $('#fmPal').innerHTML = list.map(e => `<button class="fm-el ripple" data-n="${esc(e.n)}" data-u="${esc(e.u)}">${esc(e.n)}${e.u ? `<small>${esc(e.u)}</small>` : ''}</button>`).join('') || '<p class="hint">見つかりません。下の「自分で作る」で足せます</p>';
 }
 function fmPush(t) {
-  const last = fm.toks[fm.toks.length - 1];
+  const last = fm.toks[fm.cur - 1];
   // 要素のあとに要素を選んだら止める（記号を考えてもらうため）
   if (t.t === 'el' && last && (last.t === 'el' || last.v === ')')) {
     snack('先に記号（× ÷ ＋ −）を選んでね');
     const f = $('#fmFormula'); f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); return;
   }
-  fm.toks.push(t); buzz(4);
+  fm.toks.splice(fm.cur, 0, t); fm.vals.splice(fm.cur, 0, NaN); fm.cur++; buzz(4);
   fmFormula();
-  const f = $('#fmFormula'); f.scrollLeft = f.scrollWidth;
 }
 /* ② 数字を入れる */
 function fmExpr(vals) {
@@ -779,7 +842,7 @@ function fmExpr(vals) {
 }
 function fmResult() { try { if (fm.toks.some((t, i) => t.t === 'el' && !isFinite(fm.vals[i]))) return NaN; return calcEval(fmExpr(fm.vals)); } catch (e) { return NaN; } }
 function fmStep2() {
-  fm.step = 2;
+  fm.step = 2; fmSaveDraft();
   if (fm.vals.length !== fm.toks.length) fm.vals = fm.toks.map((t, i) => fm.vals[i]);
   $('#fmBody').innerHTML = `
     <p class="fm-step"><b>2</b>それぞれの数字を入れよう（「1.2億」「3万」「60%」でもOK）</p>
@@ -789,7 +852,7 @@ function fmStep2() {
       <p class="fm-res" id="fmRes"></p></div>
     <button class="btn text small ripple" id="fmBack"><span class="ms">arrow_back</span>式を直す</button>`;
   $$('#fmBody .fm-work input').forEach(inp => inp.oninput = () => { fm.vals[+inp.dataset.i] = parseJa(inp.value); fmUpdate(); });
-  $('#fmBack').onclick = fmStep1;
+  $('#fmBack').onclick = () => { fm.cur = fm.toks.length; fmStep1(); };
   $('#sessActions').innerHTML = `<button class="btn tonal big ripple" id="btnFmCheck" disabled><span class="ms">fact_check</span>答え合わせ</button>`;
   $('#btnFmCheck').onclick = revealFermi;
   fmUpdate();
@@ -800,6 +863,7 @@ function fmUpdate() {
   $('#fmFormula').innerHTML = fm.toks.map((t, i) => fmTokHTML(t, i, true)).join('');
   $('#fmRes').innerHTML = isFinite(v) ? `＝ <b>${fmtBig(v)}</b>${esc(u)}` : '＝ ?';
   $('#btnFmCheck').disabled = !isFinite(v);
+  fmSaveDraft();
 }
 /* ③ 答え合わせ */
 function revealFermi() {
@@ -807,6 +871,7 @@ function revealFermi() {
   const x = curQ.item, v = fmResult();
   if (!isFinite(v)) return;
   flipped = true; buzz(8);
+  delete SES.fmd;
   const r = v / x.ref, k = Math.max(r, 1 / r);
   const [cls, msg] = k <= 1.5 ? ['ok', 'ほぼぴったり！'] : k <= 3 ? ['ok', 'いい線！'] : k <= 10 ? ['mid', '桁はだいたい合っている'] : ['ng', '桁がずれた。どの数字がずれたか見てみよう'];
   const rTxt = r >= 1 ? `お手本の ${r.toFixed(1)}倍` : `お手本の ${(1 / r).toFixed(1)}分の1`;
@@ -1012,9 +1077,22 @@ function recordAnswer(g) {
       const t = e.item.t; const r = SES.ty[t] || (SES.ty[t] = [0, 0, 0]); r[0]++; if (g !== 'again') r[1]++; r[2] += dt;
     }
   }
-  SES.ms += dt;
+  SES.ms += dt; SES.t = Date.now();
   if (g === 'again') SES.retry.push(e);
   save();
+  showMark(g);
+}
+/** 答えたら画面の真ん中に大きく ○・△・× を出す */
+function showMark(g) {
+  $('#bigMark')?.remove();
+  const el = document.createElement('div');
+  el.id = 'bigMark'; el.className = 'big-mark ' + g;
+  el.innerHTML = g === 'good'
+    ? '<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="36"/></svg>'
+    : g === 'hard' ? '<svg viewBox="0 0 100 100"><path d="M50 14 L88 82 L12 82 Z"/></svg>'
+    : '<svg viewBox="0 0 100 100"><path d="M20 20 L80 80 M80 20 L20 80"/></svg>';
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 900);
 }
 function nextQ() {
   stopTimer();
@@ -1036,7 +1114,7 @@ function startQuick() {
     const m = MD.mod(t.mod);
     // 思考トレーニングは3分に収まる4択に、財務諸表は計算問題にする
     const mode = t.mod === 'shikou' ? 'logic' : t.mod === 'zaimu' ? 'ratio' : t.mod === 'dokusho' ? 'kw' : t.mode;
-    const one = m.kind === 'srs' ? buildDailySRS(m, mode, 1) : m.generate(mode, 1, t.filt || {});
+    const one = m.kind === 'srs' ? buildDailySRS(m, mode, 1) : m.generate(mode, 1, t.filt || {}, { review: false });
     if (one[0]) q.push({ ...one[0], mod: t.mod, mode });
   }
   if (!q.length) { snack('出題できる問題がありません'); return; }
@@ -1172,6 +1250,7 @@ function sendDiary() {
 function nextOpenTask(exceptId) { return activeTasks().find(t => t.id !== exceptId && taskDone(t) < t.n); }
 function finishSession() {
   stopTimer();
+  S.active = null; // 途中の分として二重に数えないように、先に外す
   if (SES.mix) return finishQuick();
   const qBefore = questsOn(today()).filter(q => q.done).map(q => q.id);
   const ses = SES, m = MD.mod(ses.mod);
@@ -1425,6 +1504,24 @@ function startReview(groups, which, label) {
   buzz(10);
   startSession({ mod: queue[0].mod, mode: queue[0].mode, kind: 'review', queue, mix: true, label });
 }
+/** 3分復習：今までの復習からランダムに8問。期限が来た問題を優先し、足りなければ前に解いた問題から */
+const QREV_N = 8;
+function startQuickReview() {
+  const gs = reviewGroups();
+  let pool = [];
+  for (const g of gs) for (const e of g.due) pool.push({ ...e, mod: g.m.id, mode: g.mode });
+  pool = shuffle(pool).slice(0, QREV_N);
+  if (pool.length < QREV_N) {
+    const used = new Set(pool.map(e => e.key)), more = [];
+    for (const g of gs) {
+      if (g.gen) continue;
+      for (const e of entriesOf(g.m, g.mode, g.m.pool(g.mode, {}))) if (seenK(e.key) && !used.has(e.key)) more.push({ ...e, mod: g.m.id, mode: g.mode });
+    }
+    pool = pool.concat(shuffle(more).slice(0, QREV_N - pool.length));
+  }
+  if (!pool.length) { snack('まだ復習する問題がありません。先に今日のメニューを解こう'); return; }
+  startSession({ mod: pool[0].mod, mode: pool[0].mode, kind: 'review', queue: shuffle(pool), mix: true, label: '3分復習' });
+}
 function renderReview() {
   const gs = reviewGroups();
   const dueN = gs.reduce((a, g) => a + g.due.length, 0), weakN = gs.reduce((a, g) => a + g.weak.length, 0);
@@ -1647,10 +1744,10 @@ async function importData(e) {
    ダイアログ・シート・検索
    ========================================================= */
 let dialogOpen = false;
-function dialog({ icon, title, body, actions, raw, onBody }) {
+function dialog({ icon, title, body, actions, raw, onBody, stack }) {
   const d = $('#dialog');
   d.innerHTML = `${icon ? `<span class="ms d-icon">${icon}</span>` : ''}<h2>${esc(title)}</h2><div class="d-body">${raw ? body : `<p>${body}</p>`}</div>
-    <div class="d-acts">${actions.map((a, i) => `<button class="btn ${a.primary ? 'filled' : 'text'} ripple" data-i="${i}">${esc(a.l)}</button>`).join('')}</div>`;
+    <div class="d-acts ${stack ? 'd-stack' : ''}">${actions.map((a, i) => `<button class="btn ${a.primary ? 'filled' : 'text'} ripple" data-i="${i}">${esc(a.l)}</button>`).join('')}</div>`;
   $('#dialogScrim').classList.add('open'); dialogOpen = true;
   onBody && onBody($('.d-body', d));
   d.querySelector('.d-acts').onclick = e => { const b = e.target.closest('[data-i]'); if (!b) return; const a = actions[+b.dataset.i]; closeDialog(); a.fn && a.fn(); };
@@ -1719,6 +1816,7 @@ document.fonts?.load('24px "Material Symbols Rounded"').then(() => document.docu
 setTimeout(() => document.documentElement.classList.add('icons-ok'), 2500);
 go('home', true);
 Sync.init();
+if (S.active && (S.active.day || today()) === today() && Date.now() - (S.active.t || 0) < 3 * 3600e3 && !new URLSearchParams(location.search).get('start')) setTimeout(resumeSession, 150);
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   const hadCtl = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register('sw.js').catch(() => { /* なし */ });
