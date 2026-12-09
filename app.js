@@ -2,7 +2,7 @@
    毎日ドリル — 画面と出題
    ========================================================= */
 'use strict';
-const VERSION = '1.6.0';
+const VERSION = '1.6.1';
 
 /* ---------------- 見た目 ---------------- */
 const mqDark = matchMedia('(prefers-color-scheme: dark)');
@@ -583,6 +583,8 @@ function revealWrite() {
   ans.innerHTML = [...curQ.answerText].map(ch => `<span>${esc(ch)}</span>`).join('');
   ans.style.setProperty('--cells', curQ.cells);
   ans.classList.add('show');
+  // 答えが出たあとも書ける：お手本をなぞって練習
+  $('.wpad-tools')?.insertAdjacentHTML('afterend', '<p class="hint wpad-trace"><span class="ms">draw</span>お手本の上をなぞって練習できます（「全部消す」で書き直し）</p>');
   $('#explain').innerHTML = `<div class="explain">${curQ.explain}</div>`;
   setTimeout(() => $('#explain .explain')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 250);
   gradeButtons('書けなかった', '少し違った', '正しく書けた', ['×', '△', '○']);
@@ -640,7 +642,7 @@ function makePad(cv, cells) {
   // 長押しで文字が選ばれたり、コピーのメニューが出たりしないようにする
   const noSel = e => e.preventDefault();
   cv.oncontextmenu = noSel; wrap.onselectstart = noSel; cv.ontouchstart = e => { if (e.cancelable) e.preventDefault(); };
-  cv.onpointerdown = e => { if (flipped) return; e.preventDefault(); getSelection()?.removeAllRanges(); cv.setPointerCapture(e.pointerId); cur = [pos(e)]; strokes.push(cur); draw(); };
+  cv.onpointerdown = e => { e.preventDefault(); getSelection()?.removeAllRanges(); cv.setPointerCapture(e.pointerId); cur = [pos(e)]; strokes.push(cur); draw(); };
   cv.onpointermove = e => { if (!cur) return; e.preventDefault(); cur.push(pos(e)); draw(); };
   cv.onpointerup = cv.onpointercancel = () => { cur = null; };
   draw();
